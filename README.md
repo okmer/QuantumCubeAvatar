@@ -13,6 +13,7 @@ dependencies, with a chat front-end for a local language model.
 - Glowing face that lights the surrounding blocks, bloom, soft shadow and glitch effects
 - 15 moods and 8 gestures, controlled through a JavaScript API or `postMessage`
 - Chat where the model picks its own mood, strength and gestures
+- Free-form sculpting and movement, designed by the model itself
 - Pictures, text files and code files as attachments
 
 ![Self-assembly](docs/assembly.jpg)
@@ -28,6 +29,37 @@ dependencies, with a chat front-end for a local language model.
 Also: `neutral`, `excited`, `surprised`, `thinking`, `listening`, `confused` and `scared`.
 
 Gestures: `nod`, `shake`, `bounce`, `spin`, `pulse`, `glitch`, `wink` and `laugh`.
+
+## Sculpting and movement
+
+The model can rebuild the blocks into its own shapes and choreograph its own movements. Both of
+these were designed by the local Qwen model:
+
+| "Can you sculpt a tree for me?" | "Now a rocket taking off, and make it fly!" |
+|:---:|:---:|
+| ![A sculpted tree](docs/sculpt-tree.jpg) | ![A sculpted rocket](docs/sculpt-rocket.jpg) |
+
+It writes simple build commands (`box`, `ball`, `line`, `dot`, `cut`, `mirror` or rows of pixel art)
+on a 15×15×15 grid, and timed steps for movement:
+
+```
+[sculpt]
+box 6 0 6 8 3 8 brown
+ball 7 8 7 4 green
+dot 7 12 7 white
+[/sculpt]
+[move]
+step 0.4 x=-6 y=5 roll=20
+step 1 x=0 y=0 roll=0 turn=360
+[/move]
+```
+
+A quick reply tends to give crude shapes, so the chat then asks the model to redo a sculpture with
+thinking turned on, which takes about a minute. Press **Stop** to keep the first version, or turn this
+off under the connection settings. Results vary: not every shape is recognisable.
+
+The same is available from code with `QuantumCube.sculpt()`, `clearSculpture()`, `move()` and
+`stopMoving()`.
 
 ## Quick start
 
@@ -93,8 +125,8 @@ const systemPrompt = QuantumCube.getInstructions();   // teaches the model the a
 const cleanText = QuantumCube.readReply(replySoFar, isFinished);
 ```
 
-The model writes tags such as `[happy:0.6]` or `[wink]`. `readReply` acts on them and removes them
-from the text, leaving code blocks untouched.
+The model writes tags such as `[happy:0.6]` or `[wink]`, and `[sculpt]` or `[move]` blocks.
+`readReply` acts on them and removes them from the text, leaving code blocks untouched.
 
 The full API is listed at the top of `quantum-cube.html`.
 

@@ -6,6 +6,8 @@
     setMood(name, {intensity=1, duration})   duration in seconds, then back to neutral
     getMood()  listMoods()  registerMood(name, definition)
     gesture('nod'|'shake'|'bounce'|'spin'|'pulse'|'glitch'|'wink'|'laugh')
+    sculpt(commands) / clearSculpture()     build a shape from the blocks (see getInstructions())
+    move(steps) / stopMoving()              timed choreography, e.g. move('step 1 x=5 turn=360')
     setTalking(bool)   speak(text | seconds)   setMouthLevel(0..1 | null)   (lip sync from audio)
     lookAt(x, y) (-1..1; lookAt(null) follows the pointer)
     setFace(tenRowStrings, color) / clearFace()      '#' lit, '+' dim, '.' dark
@@ -15,7 +17,7 @@
   Connecting a language model
     getInstructions()         system prompt that teaches the model to use the avatar
     readReply(text, done)     pass the reply so far while streaming (done=true at the end);
-                              applies [mood], [mood:0.5] and [gesture] tags, returns the clean text
+                              applies mood and gesture tags, [sculpt] and [move] blocks, returns the clean text
     registerMood(name, {description: 'when to use it', ...}) adds a mood to the instructions
 
   Embedding (iframe):  quantum-cube.html?embed=1&bg=transparent&mood=happy&quality=high
@@ -104,6 +106,7 @@
     <label for="key">API key (<code>strata launch --show-key</code>)</label><input id="key" type="password" autocomplete="off">
     <label><input id="remember" type="checkbox"> Remember key in this browser</label>
     <label><input id="think" type="checkbox"> Let the model think first (slower)</label>
+    <label><input id="refine" type="checkbox" checked> Redo sculptures in more detail (about a minute extra)</label>
     <p><button id="bConnect">Connect</button></p>
     <label for="guide">Avatar instructions, sent to the model with every message</label>
     <textarea id="guide" rows="7" spellcheck="false"></textarea>
@@ -227,7 +230,7 @@ layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
 layout(location=2) in vec4 iPos; layout(location=3) in vec4 iQuat; layout(location=4) in vec4 iEmit;
 layout(location=5) in vec4 iExtra; layout(location=6) in vec4 iRest;
 uniform mat4 uViewProj, uBody;
-out vec3 vWorld, vN, vObj, vObjN, vRest, vAx, vAy, vAz, vIn; out vec4 vEmit, vExtra;
+out vec3 vWorld, vN, vObj, vObjN, vRest, vAx, vAy, vAz, vIn; out vec4 vEmit, vExtra; out float vGlow;
 vec3 rot(vec4 q, vec3 v){ return v+2.*cross(q.xyz, cross(q.xyz,v)+q.w*v); }
 vec3 h3(vec3 p){ p=fract(p*vec3(.1031,.103,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.xxy+p.yxx)*p.zyx); }
 void main(){
@@ -240,11 +243,11 @@ void main(){
   vAx=normalize(B*rot(iQuat,vec3(1,0,0))); vAy=normalize(B*rot(iQuat,vec3(0,1,0))); vAz=normalize(B*rot(iQuat,vec3(0,0,1)));
   vN=mat3(vAx,vAy,vAz)*aNormal;
   vIn=normalize(B*-iPos.xyz + 1e-4);
-  vEmit=iEmit; vExtra=iExtra;
+  vEmit=iEmit; vExtra=iExtra; vGlow=iRest.w;
   gl_Position=uViewProj*w;
 }`, `
-in vec3 vWorld, vN, vObj, vObjN, vRest, vAx, vAy, vAz, vIn; in vec4 vEmit, vExtra;
-uniform sampler2D uCoal; uniform vec3 uCam, uFaceColor; uniform float uLoose, uEnergy, uTime;
+in vec3 vWorld, vN, vObj, vObjN, vRest, vAx, vAy, vAz, vIn; in vec4 vEmit, vExtra; in float vGlow;
+uniform sampler2D uCoal; uniform vec3 uCam, uFaceColor; uniform float uLoose, uEnergy, uTime, uSculpt;
 out vec4 o; ${HASH} ${SKY}
 vec3 light(vec3 N, vec3 V, vec3 L, vec3 col, float rough, vec3 albedo, vec3 F0){
   float nl=max(dot(N,L),0.); if(nl<=0.) return vec3(0);
@@ -277,7 +280,7 @@ void main(){
   F0+=edge*.012; rough=mix(rough,.46,edge);
 
   float shell=max(max(abs(vRest.x),abs(vRest.y)),abs(vRest.z));
-  float ao=mix(mix(.06,1.,smoothstep(3.9,5.,shell)), 1., clamp(uLoose*.8,0.,.8));
+  float ao=mix(mix(.06,1.,smoothstep(3.9,5.,shell)), 1., max(clamp(uLoose*.8,0.,.8), uSculpt*.85));
 
   vec3 col=light(N,V,normalize(vec3(.96,.24,.12)), vec3(1.,.40,.15)*7.5, rough,albedo,F0);
   col+=light(N,V,normalize(vec3(-.65,.55,-.5)), vec3(.25,.55,1.)*3.2, rough,albedo,F0);
@@ -289,9 +292,9 @@ void main(){
   col*=ao;
 
   float front=face==4?1.:0.;
-  col*=1.-.72*front*smoothstep(3.6,4.6,vRest.z);   // the face side reads as a near black screen
+  col*=1.-.72*front*smoothstep(3.6,4.6,vRest.z)*(1.-uSculpt);   // the face side reads as a near black screen
   vec3 core=uFaceColor*(.35+.65*ao);
-  col+=core*uEnergy*pow(max(dot(N,vIn),0.),1.5)*(1.-smoothstep(3.5,5.2,shell))*.9;
+  col+=core*uEnergy*pow(max(dot(N,vIn),0.),1.5)*(1.-smoothstep(3.5,5.2,shell))*.9*(1.-uSculpt);
   col+=uFaceColor*vExtra.x*(front>0.? .01 : .09*(.4+tx.a));
   col+=uFaceColor*uEnergy*fres*.06;
 
@@ -301,10 +304,12 @@ void main(){
   float outerSide=(face==0 && vRest.x>4.) || (face==1 && vRest.x<-4.) ? 1. : 0.;
   float mask=max(clamp(inten,0.,1.)*front, vExtra.w*outerSide);
   col=mix(col, lit, mask) + vEmit.rgb*inten*(1.-front)*(1.-mask)*.07;
+  float shade=face==4?1.:face==2?.9:face==3?.35:.55;
+  col=mix(col, vEmit.rgb*(.5+.35*tx.a)*shade*panel + tx.b*.03, vGlow);
 
   float g=vExtra.z;
   col+=uFaceColor*g*(edge*1.4 + step(.86,fract(vRest.y*9.+uTime*13.))*.5);
-  o=vec4(col, .5+.5*clamp(mask+g*.5,0.,1.));
+  o=vec4(col, .5+.5*clamp(mask+g*.5+vGlow*.3,0.,1.));
 }`);
 
 const sparkProg = program(`
@@ -563,7 +568,8 @@ for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) for (let k = 0; k < 10
     i, j, k, g: [i - 4.5, j - 4.5, k - 4.5], seed: rand(),
     r: [rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1], axis: dir.map(v => v / len), phase: rand() * 6.283,
     start: dir.map(v => v / len * (20 + rand() * 16)), delay: j * 0.21 + rand() * 0.45,
-    lit: 0, color: [0, 0.26, 0.91], glitch: 0
+    lit: 0, color: [0, 0.26, 0.91], glitch: 0,
+    pos: [i - 4.5, j - 4.5, k - 4.5], cell: null, key: -1, vis: 1, glow: 0, paint: null, tint: [0, 0, 0]
   });
 }
 const cur = { spacing: 1, mis: 0.012, tumble: 0.014, vib: 0.012, speed: 1, energy: 0, sag: 0, swirl: 0, wave: 0, beat: 0, dim: 1, glitch: 0.5,
@@ -603,6 +609,143 @@ function gesture(name) {
   if (!GESTURES[name]) { console.warn('Unknown gesture: ' + name); return false; }
   gestures = gestures.filter(g => g.name !== name).concat({ name, t: 0 });
   return true;
+}
+
+/* ---------- sculpting ---------- */
+// The model builds with the same 1000 blocks in a 15x15x15 space: x left to right, y bottom to top, z back to front
+const SIZE = 15, HOLD = 60;
+const PAINT = { coal: null, red: 0xff2a1f, orange: 0xff7a10, yellow: 0xffd21f, green: 0x22e05a, cyan: 0x19d9ff,
+  blue: 0x1f6bff, purple: 0x9a3cff, pink: 0xff4fa0, white: 0xf2f4ff, brown: 0x7a3f16 };
+const LETTERS = { x: 'coal', r: 'red', o: 'orange', y: 'yellow', g: 'green', c: 'cyan', b: 'blue', p: 'purple', k: 'pink', w: 'white', n: 'brown' };
+const RGB = Object.fromEntries(Object.entries(PAINT).map(([name, hex]) => [name, hex === null ? null : srgbToLin(hex)]));
+let sculpture = null, sculptMix = 0, sculptTimer = 0, extent = 5;
+
+function parseSculpture(source) {
+  const cells = new Map();   // x + y*SIZE + z*SIZE*SIZE -> paint name
+  const put = (x, y, z, paint) => {
+    if ([x, y, z].some(v => v < 0 || v >= SIZE)) return;
+    const key = x + y * SIZE + z * SIZE * SIZE;
+    if (paint) cells.set(key, paint); else cells.delete(key);
+  };
+  const fill = (lo, hi, test, paint) => {
+    const [a, b] = [0, 1].map(end => [0, 1, 2].map(i => clamp(Math.round(end ? Math.max(lo[i], hi[i]) : Math.min(lo[i], hi[i])), 0, SIZE - 1)));
+    for (let x = a[0]; x <= b[0]; x++) for (let y = a[1]; y <= b[1]; y++) for (let z = a[2]; z <= b[2]; z++) if (test(x, y, z)) put(x, y, z, paint);
+  };
+  let art = null;
+  for (const raw of String(source).split(/[\n;]/)) {
+    const line = raw.trim().toLowerCase();
+    if (art) {
+      if (line !== 'end') { art.rows.push(line.replace(/\s/g, '')); continue; }
+      const left = Math.floor((SIZE - Math.max(0, ...art.rows.map(r => r.length))) / 2);
+      const top = Math.floor((SIZE + art.rows.length) / 2) - 1;
+      art.rows.forEach((row, r) => [...row].forEach((ch, c) => {
+        if (LETTERS[ch]) fill([left + c, top - r, art.z[0]], [left + c, top - r, art.z[1]], () => true, LETTERS[ch]);
+      }));
+      art = null; continue;
+    }
+    const words = line.split(/[\s,()]+/).filter(Boolean);
+    let shape = words.shift();
+    const cut = shape === 'cut';
+    if (cut) shape = words.shift();
+    const n = words.map(Number).filter(Number.isFinite);
+    const paint = cut ? null : words.find(w => Object.hasOwn(PAINT, w)) || 'coal';
+    if (shape === 'box' && n.length >= 6) fill(n.slice(0, 3), n.slice(3, 6), () => true, paint);
+    else if (shape === 'dot' && n.length >= 3) fill(n, n, () => true, paint);
+    else if (shape === 'ball' && n.length >= 4) {
+      const [x, y, z, r] = n;
+      fill([x - r, y - r, z - r], [x + r, y + r, z + r], (i, j, k) => Math.hypot(i - x, j - y, k - z) <= r + 0.35, paint);
+    } else if (shape === 'line' && n.length >= 6) {
+      const steps = Math.min(60, Math.ceil(Math.max(...[0, 1, 2].map(i => Math.abs(n[i + 3] - n[i])))) || 1);
+      for (let s = 0; s <= steps; s++) { const p = [0, 1, 2].map(i => Math.round(lerp(n[i], n[i + 3], s / steps))); put(...p, paint); }
+    } else if (shape === 'mirror') {
+      for (const [key, value] of [...cells]) put(SIZE - 1 - key % SIZE, Math.floor(key / SIZE) % SIZE, Math.floor(key / SIZE / SIZE), value);
+    } else if (shape === 'art' && n.length >= 1) art = { z: [n[0], n[1] ?? n[0]], rows: [] };
+  }
+  return cells;
+}
+
+// Sends blocks to the cells of a shape. Blocks that already stand in a wanted cell stay there.
+function sculpt(source) {
+  const cells = parseSculpture(source);
+  if (!cells.size) return 0;
+  let keys = [...cells.keys()];
+  if (keys.length > N) {   // hidden blocks are the first to go
+    const hidden = key => [1, -1, SIZE, -SIZE, SIZE * SIZE, -SIZE * SIZE].every(d => cells.has(key + d));
+    keys = keys.sort((a, b) => hidden(a) - hidden(b)).slice(0, N);
+  }
+  const open = new Set(keys), free = [];
+  for (const b of blocks) {
+    if (sculpture && open.has(b.key)) open.delete(b.key);
+    else { b.key = -1; free.push(b); }
+  }
+  for (const key of open) {
+    const cell = [key % SIZE - 7, Math.floor(key / SIZE) % SIZE - 7, Math.floor(key / SIZE / SIZE) - 7];
+    let best = 0, near = Infinity;
+    for (let i = 0; i < free.length; i++) {
+      const p = free[i].pos, d = (p[0] - cell[0]) ** 2 + (p[1] - cell[1]) ** 2 + (p[2] - cell[2]) ** 2;
+      if (d < near) { near = d; best = i; }
+    }
+    const b = free[best];
+    b.key = key; b.cell = cell;
+    free[best] = free[free.length - 1]; free.pop();
+  }
+  for (const b of blocks) if (b.key >= 0) b.paint = RGB[cells.get(b.key)];
+  extent = Math.max(...keys.map(key => Math.max(Math.abs(key % SIZE - 7), Math.abs(Math.floor(key / SIZE) % SIZE - 7), Math.abs(Math.floor(key / SIZE / SIZE) - 7)))) + 0.5;
+  sculpture = cells; sculptTimer = HOLD;
+  return keys.length;
+}
+function clearSculpture() { sculpture = null; return true; }
+
+/* ---------- choreography ---------- */
+// x, y, z run from -10 to 10 inside the visible space; turn, tilt and roll are degrees
+const REST = { x: 0, y: 0, z: 0, turn: 0, tilt: 0, roll: 0, size: 1, apart: 1 };
+const LIMITS = { x: [-10, 10], y: [-10, 10], z: [-10, 10], turn: [-1080, 1080], tilt: [-360, 360], roll: [-360, 360], size: [0.4, 1.3], apart: [1, 1.8] };
+let choreo = null, pose = { ...REST };
+
+function parseMoves(source) {
+  let steps = [], last = { ...REST };
+  for (const raw of String(source).split(/[\n;]/)) {
+    const words = raw.trim().toLowerCase().replace(/\s*=\s*/g, '=').split(/[\s,]+/).filter(Boolean);
+    if (words[0] === 'repeat') { const times = clamp(Math.round(+words[1]) || 1, 1, 10), once = steps; for (let i = 1; i < times; i++) steps = steps.concat(once); continue; }
+    if (words[0] === 'step') words.shift();
+    const seconds = parseFloat(words[0]);
+    if (!(seconds > 0)) continue;
+    last = { ...last };
+    for (const word of words.slice(1)) {
+      const [key, value] = word.split('=');
+      if (Object.hasOwn(LIMITS, key) && Number.isFinite(+value)) last[key] = clamp(+value, ...LIMITS[key]);
+    }
+    steps.push({ seconds: clamp(seconds, 0.1, 10), pose: last });
+  }
+  let total = 0;
+  return steps.filter(s => (total += s.seconds) <= 30);
+}
+function move(source) {
+  const steps = parseMoves(source);
+  if (!steps.length) return 0;
+  // full turns are the same as facing front, so it never unwinds on the way home
+  const end = steps[steps.length - 1].pose, home = { ...REST };
+  for (const key of ['turn', 'tilt', 'roll']) home[key] = Math.round(end[key] / 360) * 360;
+  steps.push({ seconds: 0.9, pose: home });
+  choreo = { steps, t: 0, from: { ...pose } };
+  return steps.reduce((n, s) => n + s.seconds, 0);
+}
+function stopMoving() {
+  if (choreo) choreo = { steps: [{ seconds: 0.6, pose: { ...REST } }], t: 0, from: { ...pose } };
+  return true;
+}
+function dance(dt) {
+  if (!choreo) return;
+  let t = choreo.t += dt, from = choreo.from;
+  for (const step of choreo.steps) {
+    if (t < step.seconds) {
+      const p = smooth(t / step.seconds);
+      for (const key in REST) pose[key] = lerp(from[key], step.pose[key], p);
+      return;
+    }
+    t -= step.seconds; from = step.pose;
+  }
+  choreo = null; pose = { ...REST };
 }
 
 /* ---------- simulation ---------- */
@@ -679,6 +822,11 @@ function update(dt) {
   screenGlitch *= Math.exp(-dt * 6);
 
   composeFace(dt);
+  dance(dt);
+  spread += pose.apart - 1;
+  if (sculpture && (sculptTimer -= dt) <= 0) clearSculpture();
+  sculptMix = lerp(sculptMix, sculpture ? 1 : 0, 1 - Math.exp(-dt * 4));
+  const flat = 1 - sculptMix;   // the pixel face only exists on the cube
   const kf = 1 - Math.exp(-dt * 22);
   for (let c = 0; c < 100; c++) lit[c] = lerp(lit[c], wanted[c], kf);
   armLit = lerp(armLit, glasses ? 1 : 0, kf);
@@ -703,8 +851,14 @@ function update(dt) {
     if (Math.random() < glitchChance) b.glitch = 1;
     b.glitch = Math.max(0, b.glitch - dt * 3.5);
     const outer = Math.max(Math.abs(b.g[0]), Math.abs(b.g[1]), Math.abs(b.g[2])) / 4.5;
-    // face blocks stay calmer so that expressions remain readable
-    const calm = b.k === 9 ? 0.5 : 1;
+    // face blocks stay calmer so that expressions remain readable, sculptures too
+    const calm = lerp(b.k === 9 ? 0.5 : 1, 0.35, sculptMix);
+    const shaped = sculpture && b.key >= 0;
+    const goal = shaped ? b.cell : b.g, move = 1 - Math.exp(-dt * (2.5 + b.seed * 4));
+    for (let a = 0; a < 3; a++) b.pos[a] = lerp(b.pos[a], sculpture && !shaped ? b.g[a] * 0.3 : goal[a], move);
+    b.vis = lerp(b.vis, sculpture && !shaped ? 0 : 1, move);
+    if (shaped && b.paint) b.tint = b.paint;
+    b.glow = lerp(b.glow, shaped && b.paint ? 1 : 0, move);
     let spacing = cur.spacing + spread + beat + shock * 0.17 * (0.4 + b.seed);
     let assembly = 1, blockSpread = 1;
     if (!assembled) {
@@ -712,7 +866,7 @@ function update(dt) {
       blockSpread = 1 - smooth((assembleT - 3.6 - (9 - b.j) * 0.03) / 1.1);
       spacing += 0.62 * blockSpread;
     }
-    const p = [b.g[0] * spacing, b.g[1] * spacing, b.g[2] * spacing];
+    const p = [b.pos[0] * spacing, b.pos[1] * spacing, b.pos[2] * spacing];
     const slow = pc * 1.3 + b.phase;
     for (let a = 0; a < 3; a++) {
       p[a] += b.r[a] * cur.mis * calm * (0.65 + 0.35 * Math.sin(slow + a * 2.1))
@@ -737,15 +891,16 @@ function update(dt) {
     const sn = Math.sin(angle / 2);
 
     const front = b.k === 9, cell = (9 - b.j) * 10 + b.i;
-    const target = front ? lit[cell] : 0;
+    const target = front ? lit[cell] * flat : 0;
     const flicker = 1 - b.glitch * 0.5 - (Math.random() < cur.energy * 0.025 ? 0.3 : 0);
     const o = n * STRIDE, d = instData;
-    d[o] = p[0]; d[o + 1] = p[1]; d[o + 2] = p[2]; d[o + 3] = scale;
+    const color = b.glow > 0.01 ? cur.color.map((c, i) => lerp(c, b.tint[i], Math.min(1, b.glow * 3))) : cur.color;
+    d[o] = p[0]; d[o + 1] = p[1]; d[o + 2] = p[2]; d[o + 3] = scale * b.vis;
     d[o + 4] = b.axis[0] * sn; d[o + 5] = b.axis[1] * sn; d[o + 6] = b.axis[2] * sn; d[o + 7] = Math.cos(angle / 2);
-    d[o + 8] = cur.color[0]; d[o + 9] = cur.color[1]; d[o + 10] = cur.color[2]; d[o + 11] = target * cur.dim * boot * flicker * (1 + beat * 4);
-    d[o + 12] = (b.k >= 8 ? spill[cell] : 0) * boot * cur.dim; d[o + 13] = b.seed; d[o + 14] = b.glitch;
-    d[o + 15] = (b.i === 0 || b.i === 9) && templeArm(9 - b.j, b.k) ? armLit * cur.dim * boot * flicker : 0;
-    d[o + 16] = b.g[0]; d[o + 17] = b.g[1]; d[o + 18] = b.g[2]; d[o + 19] = 0;
+    d[o + 8] = color[0]; d[o + 9] = color[1]; d[o + 10] = color[2]; d[o + 11] = target * cur.dim * boot * flicker * (1 + beat * 4);
+    d[o + 12] = (b.k >= 8 ? spill[cell] * flat : 0) * boot * cur.dim; d[o + 13] = b.seed; d[o + 14] = b.glitch * flat;
+    d[o + 15] = (b.i === 0 || b.i === 9) && templeArm(9 - b.j, b.k) ? armLit * flat * cur.dim * boot * flicker : 0;
+    d[o + 16] = b.g[0]; d[o + 17] = b.g[1]; d[o + 18] = b.g[2]; d[o + 19] = b.glow * cur.dim * boot * flicker;
   }
   return extra;
 }
@@ -777,16 +932,23 @@ function render(extra, dt) {
   const usable = aspect * (1 - view.shift) / (1 - view.lift);
   const fovT = Math.tan(14 * Math.PI / 180);
   const intro = assembled ? 0 : 1 - smooth((assembleT - 2.6) / 2.4);
-  const dist = Math.max(40, 9 / (fovT * usable)) / (1 - view.lift) * (1 + intro * 0.42) * (1 + Math.max(0, cur.spacing - 1) * 0.8);
+  const dist = Math.max(40, 9 / (fovT * usable)) / (1 - view.lift) * (1 + intro * 0.42) * (1 + Math.max(0, cur.spacing - 1) * 0.8)
+    * lerp(1, Math.max(1, extent / 5.4), sculptMix);
   const az = orbit[0] + Math.sin(clock * 0.21) * 0.05, el = orbit[1] + intro * 0.3 + Math.sin(clock * 0.17) * 0.02;
   const cam = [dist * Math.sin(az) * Math.cos(el), dist * Math.sin(el), dist * Math.cos(az) * Math.cos(el)];
   const proj = perspective(28 * Math.PI / 180, aspect, 1, 300);
   proj[8] = view.shift; proj[9] = -view.lift;
   const viewProj = mul(proj, lookAtMatrix(cam));
   const look = forcedLook || pointer;
-  const body = bodyMatrix([cur.x + extra.x, cur.y + extra.y, cur.z],
-    cur.yaw + extra.yaw + look[0] * 0.12 + intro * -1.1,
-    cur.pitch + extra.pitch - look[1] * 0.08, cur.roll, cur.scale);
+  // choreography stays inside whatever room the window leaves around the shape
+  // 7.5 and 5 allow for a rolled cube's corners and its front face looking larger
+  const half = lerp(1, Math.max(1, extent / 5.4), sculptMix) * 7.5, depth = pose.z > 0 ? pose.z * 0.6 : pose.z * 1.4;
+  const tall = (dist - depth - 5) * fovT * (1 - view.lift), wide = (dist - depth - 5) * fovT * aspect * (1 - view.shift);
+  const stage = [pose.x / 10 * Math.max(0, wide - half * pose.size), pose.y / 10 * Math.max(0, tall - half * pose.size), depth];
+  const rad = Math.PI / 180;
+  const body = bodyMatrix([cur.x + extra.x + stage[0], cur.y + extra.y + stage[1], cur.z + stage[2]],
+    cur.yaw + extra.yaw + look[0] * 0.12 + intro * -1.1 + Math.sin(clock * 0.6) * 0.45 * sculptMix + pose.turn * rad,
+    cur.pitch + extra.pitch - look[1] * 0.08 + pose.tilt * rad, cur.roll + pose.roll * rad, cur.scale * pose.size);
 
   gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
   gl.viewport(0, 0, W, H);
@@ -803,6 +965,7 @@ function render(extra, dt) {
   gl.uniform1f(u.uDark, darkness);
   gl.uniform1f(u.uLoose, clamp((cur.spacing - 1) * 3 + shock + (assembled ? 0 : intro), 0, 1));
   gl.uniform1f(u.uEnergy, cur.energy + shock * 0.5);
+  gl.uniform1f(u.uSculpt, sculptMix);
   gl.uniform1f(u.uTime, clock);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, coal);
   gl.uniform1i(u.uCoal, 0);
@@ -895,19 +1058,67 @@ ${list(Object.keys(GESTURES), GESTURE_HINTS)}
 
 Example: [happy:0.6] Yes, that works. [nod] Nicely done! [wink]
 
+SCULPTING: you can rebuild your own body into any shape you like, to show something or to express yourself. Write build commands between [sculpt] and [/sculpt], one per line. Your blocks fly into place as you write, and you turn back into the cube later.
+The space is ${SIZE}x${SIZE}x${SIZE}: x 0 (left) to 14 (right), y 0 (bottom) to 14 (top), z 0 (back) to 14 (front). The middle is 7 7 7. You have 1000 blocks. The viewer looks from the front.
+Colours: ${Object.keys(PAINT).join(', ')}. coal is your dark rock, the others glow.
+  box x1 y1 z1 x2 y2 z2 colour
+  ball x y z radius colour
+  line x1 y1 z1 x2 y2 z2 colour
+  dot x y z colour
+  cut box x1 y1 z1 x2 y2 z2      (removes blocks; also: cut ball x y z radius)
+  mirror                         (copies everything so far to the other side, left and right)
+  art z1 z2                      (then rows of letters, top row first, at most 15 wide, then a line with: end)
+art letters: ${Object.entries(LETTERS).map(([k, v]) => `${k}=${v}`).join(' ')}, .=empty. The rows are centred and made thick from z1 to z2. It is the easiest way to make a flat icon.
+Later commands paint over earlier ones. Build big and bold, at least 8 blocks wide, with a few clear colours. Your face is hidden while sculpted.
+Only the outside can be seen, and mostly the front: anything inside a shape is invisible. Put eyes and other details on the front surface or sticking out of it (higher z), and give animals and things a clear outline.
+Example, a mushroom:
+[sculpt]
+box 6 1 6 8 7 8 white
+ball 7 9 7 4 red
+cut box 0 0 0 14 7 5
+box 6 1 6 8 7 8 white
+dot 7 10 11 white
+dot 5 9 10 white
+[/sculpt]
+Sculpt when asked to show, draw, build or become something, or on your own when a shape says it better than words. Not in every reply. Never put a sculpt block in a code block. Say a few words outside it.
+
+MOVING: you can also choreograph your own movements in the space around you, with your cube or with a sculpted shape. Write timed steps between [move] and [/move]. Each line is: step seconds name=value ...
+  x=-10..10 (left, right)   y=-10..10 (down, up)   z=-10..10 (away, towards the viewer)
+  turn=degrees (spin, positive shows your right side later)   tilt=degrees (positive leans forward)   roll=degrees (positive tips to your left)
+  size=0.4..1.3   apart=1..1.8 (your blocks spread out)
+A value stays until you change it. "repeat 3" plays all steps above it three times. At most 30 seconds, then you return to the middle.
+Example, an excited hop to the side and a spin:
+[move]
+step 0.4 x=-6 y=5 roll=20
+step 0.4 y=0 roll=0
+step 1 x=0 turn=360 apart=1.5
+step 0.4 apart=1
+[/move]
+Move when asked to, or when it adds feeling. Do not wrap it in a code block.
+
 React with real emotion. Never explain or mention the tags unless asked how your body works. Keep replies short and conversational, in the user's language.
 When the topic is programming or code, use [nerd] unless a stronger feeling takes over. Code answers may be as long as needed; put code in fenced code blocks, and never put tags inside code.`;
 }
 
-// Applies [mood], [mood:0.5] and [gesture] tags and returns the text without them
-let replySeen = '', replyTags = 0;
+// Applies [mood], [mood:0.5], [gesture] tags, [sculpt] and [move] blocks, and returns the text without them
+let replySeen = '', replyTags = 0, replyShape = '', replyDanced = false;
 function readReply(text, done = false) {
-  text = String(text);
-  if (!text.startsWith(replySeen)) replyTags = 0;
-  let index = 0;
+  text = String(text).replace(/```[a-z]*\s*(?=\[(?:sculpt|move)\])/gi, '').replace(/(\[\/(?:sculpt|move)\])\s*```/gi, '$1');
+  if (!text.startsWith(replySeen)) { replyTags = 0; replyShape = ''; replyDanced = false; }
+  let index = 0, moves = '';
   // code is matched first and left alone, so brackets in it are never read as tags
-  let clean = text.replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)|\[\s*(?:mood\s*[:=]\s*)?([a-z]+)(?:\s*[:=]\s*(\d*\.?\d+))?\s*\](?!\()\s?/gi, (all, code, name, strength, at) => {
+  let clean = text.replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)|\[(sculpt|move)\]([\s\S]*?)(\[\/\2\]\s*|$)|\[\s*(?:mood\s*[:=]\s*)?([a-z]+)(?:\s*[:=]\s*(\d*\.?\d+))?\s*\](?!\()\s?/gi, (all, code, kind, body, closed, name, strength, at) => {
     if (code) return all;
+    if (kind?.toLowerCase() === 'sculpt') {
+      // build line by line while the block is still being written
+      const ready = closed || done ? body : body.slice(0, body.lastIndexOf('\n') + 1);
+      if (ready !== replyShape) { replyShape = ready; sculpt(ready); }
+      return '';
+    }
+    if (kind) {   // the dance starts once it is complete
+      if (closed || done) moves += body + '\n';
+      return '';
+    }
     name = name.toLowerCase();
     const isMood = Object.hasOwn(MOODS, name);
     if (!isMood && !Object.hasOwn(GESTURES, name)) return all;
@@ -919,8 +1130,10 @@ function readReply(text, done = false) {
     }
     return '';
   });
+  if (moves && !replyDanced) { replyDanced = true; move(moves); }
   replySeen = done ? '' : text;
   replyTags = done ? 0 : index;
+  if (done) { replyShape = ''; replyDanced = false; }
   // hold back a tag that is still being streamed
   if (!done) clean = clean.replace(/\[[^\]\n]{0,24}\]?$/, '');
   return clean.trimStart();
@@ -940,6 +1153,10 @@ const api = {
     MOODS[name] = { ...def }; return true;
   },
   gesture,
+  sculpt,
+  clearSculpture,
+  move,
+  stopMoving,
   setTalking(on) { talking = !!on; talkTimer = 0; return true; },
   speak(textOrSeconds) {
     talkTimer = typeof textOrSeconds === 'number' ? textOrSeconds : clamp(String(textOrSeconds).length / 15, 0.6, 30);
@@ -1181,6 +1398,39 @@ const hasFiles = e => e.dataTransfer?.types.includes('Files');
 window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
 window.addEventListener('drop', e => { if (hasFiles(e)) { e.preventDefault(); attach(e.dataTransfer.files); } });
 
+// A quick reply makes crude shapes. Given time to think and draw row by row, the model does far better.
+const REFINE = `\n\nYou may think before answering this time. Design the sculpture carefully. For animals, people, faces and objects, do not assemble balls and boxes: draw them as pixel art with art 5 9, filling most of the 15x15 grid, with a clear silhouette and contrasting colours for eyes and details. Check the rows one by one. Example, a mushroom:
+[sculpt]
+art 5 9
+....rrrrrrr....
+..rrwwrrrrrrr..
+.rrrwwrrrwwrrr.
+rrrrrrrrrwwrrrr
+rrwwrrrrrrrrrrr
+.rrrrrrrrrrrrr.
+....wwwwwww....
+....wxwwwxw....
+....wwwwwww....
+....wwkkkww....
+...wwwwwwwww...
+end
+[/sculpt]`;
+async function refineSculpture(raw) {
+  const note = add('note', 'Qube is working on a more detailed sculpture… press Stop to keep this one.');
+  try {
+    const res = await fetch(base() + '/v1/chat/completions', {
+      method: 'POST', headers: headers(), signal: busy.signal,
+      body: JSON.stringify({ model, max_tokens: 8192, temperature: 0.7, chat_template_kwargs: { enable_thinking: true },
+        messages: [{ role: 'system', content: $('guide').value + REFINE }, ...recent()] })
+    });
+    if (!res.ok) return raw;
+    const better = (await res.json()).choices?.[0]?.message?.content?.match(/\[sculpt\]([\s\S]*?)\[\/sculpt\]/i);
+    if (!better || busy.signal.aborted || !history.length || !sculpt(better[1])) return raw;
+    return raw.replace(/\[sculpt\][\s\S]*?(\[\/sculpt\]|$)/gi, '') + '\n' + better[0];
+  } catch { return raw; }   // stopped or failed: keep the first version
+  finally { note.remove(); }
+}
+
 async function send(text) {
   if (busy) return;
   stopDemo();
@@ -1200,6 +1450,7 @@ async function send(text) {
   const body = [...sentDocs.map(asText), text].filter(Boolean).join('\n\n');
   history.push({ role: 'user', content: !sent.length ? body
     : [...sent.map(url => ({ type: 'image_url', image_url: { url } })), ...(body ? [{ type: 'text', text: body }] : [])] });
+  clearSculpture(); stopMoving();
   setMood('thinking');
   let raw = '', bubble = null;
   try {
@@ -1240,12 +1491,17 @@ async function send(text) {
     }
     const clean = readReply(raw, true);
     if (bubble) bubble.textContent = clean;
-    if (!clean) add('note', 'The model returned no text.');
-    else history.push({ role: 'assistant', content: raw });
     if (moodName === 'thinking') setMood('neutral');
     else moodTimer = 9;
     // short replies arrive faster than they can be "spoken"
     api.speak(Math.min(clean.length / 45, 4));
+    if (!clean && !/\[(sculpt|move)\]/i.test(raw)) add('note', 'The model returned no text.');
+    else {
+      const reply = { role: 'assistant', content: raw };
+      // history still ends with the request, so the second pass designs it afresh
+      if (sculpture && $('refine').checked && /\[sculpt\]/i.test(raw)) reply.content = await refineSculpture(raw);
+      if (history.length) history.push(reply);   // empty when Clear stopped the second pass
+    }
   } catch (err) {
     api.setTalking(false);
     const partial = readReply(raw, true);   // also clears the tag state for the next reply
