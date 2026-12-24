@@ -68,9 +68,15 @@
   #toggle { position: fixed; top: 14px; left: 14px; }
   .hidden { display: none !important; }
   body.embed .ui { display: none !important; }
-  @media (max-width: 760px) {
+  @media (max-width: 760px) and (orientation: portrait) {
     #chat { left: 8px; right: 8px; bottom: 8px; top: 56%; width: auto; }
-    #moods { display: none; }
+    #moods { left: 8px; right: 8px; bottom: calc(44% + 8px); max-width: none; }
+  }
+  /* phones: one swipeable line per button row */
+  @media (max-width: 760px) and (orientation: portrait), (max-height: 500px) and (orientation: landscape) {
+    #moods .row { flex-wrap: nowrap; overflow-x: auto; }
+    #moods button { flex: none; }
+    details { flex-shrink: 1; min-height: 0; }
   }
   #fail { position: fixed; inset: 0; display: none; place-items: center; background: #111; }
 </style>
@@ -755,13 +761,18 @@ function pass(prog, src, dst, w, h) {
   gl.drawArrays(gl.TRIANGLES, 0, 3);
 }
 let view = { shift: 0, lift: 0 };
+const stackedUi = matchMedia('(max-width: 760px) and (orientation: portrait)');
+const shortUi = matchMedia('(max-height: 500px) and (orientation: landscape)');
 function render(extra, dt) {
   resize();
   const chat = document.getElementById('chat'), ui = !embed && !chat.classList.contains('hidden');
-  const narrow = canvas.clientWidth <= 760;
+  const moods = document.getElementById('moods'), buttons = !embed && !moods.classList.contains('hidden');
+  const narrow = stackedUi.matches;
   view.shift = lerp(view.shift, ui && !narrow ? 364 / canvas.clientWidth : 0, 1 - Math.exp(-dt * 5));
   // the cube makes room for whichever panels are showing
-  view.lift = lerp(view.lift, narrow ? (ui ? 0.44 : 0) : !embed && !document.getElementById('moods').classList.contains('hidden') ? 0.16 : 0, 1 - Math.exp(-dt * 5));
+  const cover = buttons ? moods : ui && narrow ? chat : null;
+  const lift = !cover ? 0 : narrow || shortUi.matches ? 1 - cover.offsetTop / canvas.clientHeight : 0.16;
+  view.lift = lerp(view.lift, lift, 1 - Math.exp(-dt * 5));
   const aspect = canvas.clientWidth / canvas.clientHeight;
   const usable = aspect * (1 - view.shift) / (1 - view.lift);
   const fovT = Math.tan(14 * Math.PI / 180);
@@ -1010,10 +1021,9 @@ $('bDemo').onclick = () => {
 $('bAssemble').onclick = api.assemble;
 $('bTalk').onclick = () => api.speak(3);
 $('bBg').onclick = () => api.setBackground(background === 'sky' ? 'dark' : 'sky');
-// H hides the demo controls, Shift+H also the chat; a narrow screen has no room to keep the chat
+// H hides the demo controls, Shift+H also the chat
 function toggleUi(all) {
   const hidden = id => $(id).classList.contains('hidden');
-  all = all || matchMedia('(max-width: 760px)').matches;
   const hide = !hidden(all ? 'chat' : 'moods');
   $('moods').classList.toggle('hidden', hide); $('chat').classList.toggle('hidden', hide && all);
   $('toggle').textContent = hide ? 'Show controls (H)' : 'Hide controls (H)';
