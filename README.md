@@ -51,8 +51,8 @@ no CORS setting. Use `--backend host:port` for another model server and `--port`
 
 ![Chat with a code file, in nerd mood](docs/chat.jpg)
 
-Press **H** to hide the mood and gesture controls while keeping the chat, or **Shift+H** to hide
-everything.
+The mood and gesture buttons are meant for demos and are hidden by default. Press **H** or the button
+at the top left to show them. **Shift+H** hides everything.
 
 ### Other devices on your network
 

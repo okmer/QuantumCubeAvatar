@@ -85,9 +85,9 @@
 <canvas id="gl"></canvas>
 <div id="fail">This avatar needs WebGL2. Use a current Chrome, Edge, Firefox or Safari.</div>
 
-<button id="toggle" class="ui">Hide controls (H)</button>
+<button id="toggle" class="ui">Show controls (H)</button>
 
-<div id="moods" class="panel ui">
+<div id="moods" class="panel ui hidden">
   <div class="row" id="moodButtons"></div>
   <div class="row" id="gestureButtons"></div>
   <div class="row">
@@ -1021,12 +1021,16 @@ $('bDemo').onclick = () => {
 $('bAssemble').onclick = api.assemble;
 $('bTalk').onclick = () => api.speak(3);
 $('bBg').onclick = () => api.setBackground(background === 'sky' ? 'dark' : 'sky');
-// H hides the demo controls, Shift+H also the chat
+// H shows or hides the demo controls, Shift+H hides everything
+let controlsBefore = false;
 function toggleUi(all) {
-  const hidden = id => $(id).classList.contains('hidden');
-  const hide = !hidden(all ? 'chat' : 'moods');
-  $('moods').classList.toggle('hidden', hide); $('chat').classList.toggle('hidden', hide && all);
-  $('toggle').textContent = hide ? 'Show controls (H)' : 'Hide controls (H)';
+  const moods = $('moods').classList, chat = $('chat').classList;
+  if (all) {
+    const hide = !chat.contains('hidden');
+    if (hide) controlsBefore = !moods.contains('hidden');
+    chat.toggle('hidden', hide); moods.toggle('hidden', hide || !controlsBefore);
+  } else moods.toggle('hidden');
+  $('toggle').textContent = moods.contains('hidden') ? 'Show controls (H)' : 'Hide controls (H)';
 }
 $('toggle').onclick = () => toggleUi(false);
 window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA/.test(e.target.tagName)) toggleUi(e.shiftKey); });
@@ -1274,7 +1278,7 @@ $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isCompo
 $('input').oninput = () => { if (!busy && !demo && ['neutral', 'sleeping', 'listening'].includes(moodName)) setMood('listening', { duration: 4 }); if (moodName === 'listening') moodTimer = 4; };
 $('bConnect').onclick = async () => { if (await connect()) { add('note', 'Connected to ' + model); setMood('happy', { duration: 3 }); } };
 $('bClear').onclick = () => { busy?.abort(); history = []; forgot = false; pictures = []; docs = []; showPending(); $('log').textContent = ''; setMood('neutral'); };
-add('note', 'Type a message, or try the mood buttons. Drag to rotate, double-click to reset.');
+add('note', 'Type a message. Drag to rotate, double-click to reset.');
 connect();
 })();
 </script>
