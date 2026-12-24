@@ -895,13 +895,15 @@ function readReply(text, done = false) {
   if (!text.startsWith(replySeen)) replyTags = 0;
   let index = 0;
   // code is matched first and left alone, so brackets in it are never read as tags
-  let clean = text.replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)|\[\s*(?:mood\s*[:=]\s*)?([a-z]+)(?:\s*[:=]\s*(\d*\.?\d+))?\s*\]\s?/gi, (all, code, name, strength) => {
+  let clean = text.replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)|\[\s*(?:mood\s*[:=]\s*)?([a-z]+)(?:\s*[:=]\s*(\d*\.?\d+))?\s*\](?!\()\s?/gi, (all, code, name, strength, at) => {
     if (code) return all;
     name = name.toLowerCase();
     const isMood = Object.hasOwn(MOODS, name);
     if (!isMood && !Object.hasOwn(GESTURES, name)) return all;
+    // at the end of a partial reply it may still turn out to be a Markdown link
+    if (!done && at + all.length === text.length && all.endsWith(']')) return all;
     if (index++ >= replyTags) {
-      if (isMood) setMood(name, { intensity: strength === undefined ? 1 : +strength });
+      if (isMood) setMood(name, { intensity: strength === undefined ? 1 : Math.min(+strength, 1) });
       else gesture(name);
     }
     return '';
@@ -909,7 +911,7 @@ function readReply(text, done = false) {
   replySeen = done ? '' : text;
   replyTags = done ? 0 : index;
   // hold back a tag that is still being streamed
-  if (!done) clean = clean.replace(/\[[^\]\n]{0,24}$/, '');
+  if (!done) clean = clean.replace(/\[[^\]\n]{0,24}\]?$/, '');
   return clean.trimStart();
 }
 
@@ -1141,10 +1143,16 @@ function asText({ name, text }) {
   return `File: ${name}\n${fence}\n${text}\n${fence}`;
 }
 // drops the oldest turns when attached files would fill the model's context
+let forgot = false;
 function recent() {
   const list = history.slice(-20);
   const size = m => [].concat(m.content).reduce((n, p) => n + (typeof p === 'string' ? p : p.text || '').length, 0);
   while (list.length > 1 && list.reduce((n, m) => n + size(m), 0) > MAX_CHARS * 2) list.shift();
+  while (list.length > 1 && list[0].role === 'assistant') list.shift();
+  if (!forgot && list.length < history.length) {
+    forgot = true;
+    add('note', 'The chat is getting long: the oldest messages and their attachments are no longer sent to the model.');
+  }
   return list;
 }
 $('bAttach').onclick = () => $('file').click();
@@ -1226,7 +1234,10 @@ async function send(text) {
     api.speak(Math.min(clean.length / 45, 4));
   } catch (err) {
     api.setTalking(false);
-    if (err.name === 'AbortError') { setMood('neutral'); if (raw) history.push({ role: 'assistant', content: raw }); }
+    const partial = readReply(raw, true);   // also clears the tag state for the next reply
+    if (bubble) bubble.textContent = partial;
+    // history is empty when Clear stopped the reply
+    if (err.name === 'AbortError') { setMood('neutral'); if (raw && history.length) history.push({ role: 'assistant', content: raw }); }
     else {
       history.pop();
       // give the attachments back so the message can be retried
@@ -1252,7 +1263,7 @@ $('form').onsubmit = e => {
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) $('form').requestSubmit(); } };
 $('input').oninput = () => { if (!busy && !demo && ['neutral', 'sleeping', 'listening'].includes(moodName)) setMood('listening', { duration: 4 }); if (moodName === 'listening') moodTimer = 4; };
 $('bConnect').onclick = async () => { if (await connect()) { add('note', 'Connected to ' + model); setMood('happy', { duration: 3 }); } };
-$('bClear').onclick = () => { busy?.abort(); history = []; pictures = []; docs = []; showPending(); $('log').textContent = ''; setMood('neutral'); };
+$('bClear').onclick = () => { busy?.abort(); history = []; forgot = false; pictures = []; docs = []; showPending(); $('log').textContent = ''; setMood('neutral'); };
 add('note', 'Type a message, or try the mood buttons. Drag to rotate, double-click to reset.');
 connect();
 })();
