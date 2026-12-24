@@ -79,7 +79,7 @@
 <canvas id="gl"></canvas>
 <div id="fail">This avatar needs WebGL2. Use a current Chrome, Edge, Firefox or Safari.</div>
 
-<button id="toggle" class="ui">Hide UI (H)</button>
+<button id="toggle" class="ui">Hide controls (H)</button>
 
 <div id="moods" class="panel ui">
   <div class="row" id="moodButtons"></div>
@@ -292,8 +292,9 @@ void main(){
   float inten=vEmit.a;
   float panel=1.-smoothstep(.33,.52,max(abs(st.x),abs(st.y)))*.22;
   vec3 lit=vEmit.rgb*(.68+.2*tx.a)*panel + tx.b*.03;
-  float mask=clamp(inten,0.,1.)*front;
-  col=mix(col, lit, mask) + vEmit.rgb*inten*(1.-front)*.07;
+  float outerSide=(face==0 && vRest.x>4.) || (face==1 && vRest.x<-4.) ? 1. : 0.;
+  float mask=max(clamp(inten,0.,1.)*front, vExtra.w*outerSide);
+  col=mix(col, lit, mask) + vEmit.rgb*inten*(1.-front)*(1.-mask)*.07;
 
   float g=vExtra.z;
   col+=uFaceColor*g*(edge*1.4 + step(.86,fract(vRest.y*9.+uTime*13.))*.5);
@@ -600,8 +601,12 @@ function gesture(name) {
 
 /* ---------- simulation ---------- */
 const lit = new Float32Array(100), spill = new Float32Array(100), wanted = new Float32Array(100);
+// temple arm on both sides, by row from the top and depth (k=9 is the face): back along row 2, then down behind the ear
+const templeArm = (row, k) => (row === 2 && k >= 2) || (k === 2 && (row === 3 || row === 4));
+let glasses = false, armLit = 0;
 function composeFace(dt) {
   wanted.fill(0);
+  glasses = false;
   const frame = v => Array.isArray(v) ? v[Math.floor(moodClock * (mood.frameRate || 2)) % v.length] : v;
   const paint = (bitmap, top, dx = 0, dy = 0) => bitmap.forEach((row, r) => {
     for (let c = 0; c < row.length; c++) {
@@ -619,6 +624,7 @@ function composeFace(dt) {
   if (gestures.some(g => g.name === 'wink')) eyes = 'wink';
   const laughing = gestures.some(g => g.name === 'laugh');
   if (laughing) eyes = 'lol';
+  glasses = eyes === 'nerd' || eyes === 'nerdBlink';
   const look = forcedLook || mood.look || pointer;
   const calm = !['dizzyA', 'dizzyB', 'confused', 'nerd', 'nerdBlink'].includes(eyes);
   paint(EYES[eyes], 0, calm ? Math.round(clamp(look[0], -1, 1) * 0.7) : 0, calm ? -Math.round(clamp(look[1], -1, 1) * 0.6) : 0);
@@ -669,6 +675,7 @@ function update(dt) {
   composeFace(dt);
   const kf = 1 - Math.exp(-dt * 22);
   for (let c = 0; c < 100; c++) lit[c] = lerp(lit[c], wanted[c], kf);
+  armLit = lerp(armLit, glasses ? 1 : 0, kf);
   for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
     let s = 0;
     for (const [dx, dy, w] of [[0, 0, 0.8], [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 0.5], [-1, -1, 0.5], [1, -1, 0.5], [-1, 1, 0.5]])
@@ -730,7 +737,8 @@ function update(dt) {
     d[o] = p[0]; d[o + 1] = p[1]; d[o + 2] = p[2]; d[o + 3] = scale;
     d[o + 4] = b.axis[0] * sn; d[o + 5] = b.axis[1] * sn; d[o + 6] = b.axis[2] * sn; d[o + 7] = Math.cos(angle / 2);
     d[o + 8] = cur.color[0]; d[o + 9] = cur.color[1]; d[o + 10] = cur.color[2]; d[o + 11] = target * cur.dim * boot * flicker * (1 + beat * 4);
-    d[o + 12] = (b.k >= 8 ? spill[cell] : 0) * boot * cur.dim; d[o + 13] = b.seed; d[o + 14] = b.glitch; d[o + 15] = 0;
+    d[o + 12] = (b.k >= 8 ? spill[cell] : 0) * boot * cur.dim; d[o + 13] = b.seed; d[o + 14] = b.glitch;
+    d[o + 15] = (b.i === 0 || b.i === 9) && templeArm(9 - b.j, b.k) ? armLit * cur.dim * boot * flicker : 0;
     d[o + 16] = b.g[0]; d[o + 17] = b.g[1]; d[o + 18] = b.g[2]; d[o + 19] = 0;
   }
   return extra;
@@ -752,7 +760,8 @@ function render(extra, dt) {
   const chat = document.getElementById('chat'), ui = !embed && !chat.classList.contains('hidden');
   const narrow = canvas.clientWidth <= 760;
   view.shift = lerp(view.shift, ui && !narrow ? 364 / canvas.clientWidth : 0, 1 - Math.exp(-dt * 5));
-  view.lift = lerp(view.lift, !ui ? 0 : narrow ? 0.44 : 0.16, 1 - Math.exp(-dt * 5));
+  // the cube makes room for whichever panels are showing
+  view.lift = lerp(view.lift, narrow ? (ui ? 0.44 : 0) : !embed && !document.getElementById('moods').classList.contains('hidden') ? 0.16 : 0, 1 - Math.exp(-dt * 5));
   const aspect = canvas.clientWidth / canvas.clientHeight;
   const usable = aspect * (1 - view.shift) / (1 - view.lift);
   const fovT = Math.tan(14 * Math.PI / 180);
@@ -999,13 +1008,16 @@ $('bDemo').onclick = () => {
 $('bAssemble').onclick = api.assemble;
 $('bTalk').onclick = () => api.speak(3);
 $('bBg').onclick = () => api.setBackground(background === 'sky' ? 'dark' : 'sky');
-function toggleUi() {
-  const hide = !$('chat').classList.contains('hidden');
-  $('chat').classList.toggle('hidden', hide); $('moods').classList.toggle('hidden', hide);
-  $('toggle').textContent = hide ? 'Show UI (H)' : 'Hide UI (H)';
+// H hides the demo controls, Shift+H also the chat; a narrow screen has no room to keep the chat
+function toggleUi(all) {
+  const hidden = id => $(id).classList.contains('hidden');
+  all = all || matchMedia('(max-width: 760px)').matches;
+  const hide = !hidden(all ? 'chat' : 'moods');
+  $('moods').classList.toggle('hidden', hide); $('chat').classList.toggle('hidden', hide && all);
+  $('toggle').textContent = hide ? 'Show controls (H)' : 'Hide controls (H)';
 }
-$('toggle').onclick = toggleUi;
-window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'h' && !/INPUT|TEXTAREA/.test(e.target.tagName)) toggleUi(); });
+$('toggle').onclick = () => toggleUi(false);
+window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA/.test(e.target.tagName)) toggleUi(e.shiftKey); });
 
 /* ---------- chatbot prototype (OpenAI-compatible backend) ---------- */
 if (embed) return;
