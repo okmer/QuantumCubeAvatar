@@ -1,0 +1,1249 @@
+<!doctype html>
+<!--
+  Quantum Cube avatar - a 10x10x10 block face in raw WebGL2. One file, no dependencies.
+
+  JavaScript API (window.QuantumCube)
+    setMood(name, {intensity=1, duration})   duration in seconds, then back to neutral
+    getMood()  listMoods()  registerMood(name, definition)
+    gesture('nod'|'shake'|'bounce'|'spin'|'pulse'|'glitch'|'wink'|'laugh')
+    setTalking(bool)   speak(text | seconds)   setMouthLevel(0..1 | null)   (lip sync from audio)
+    lookAt(x, y) (-1..1; lookAt(null) follows the pointer)
+    setFace(tenRowStrings, color) / clearFace()      '#' lit, '+' dim, '.' dark
+    assemble()   setBackground('sky'|'dark'|'transparent')   setQuality('low'|'medium'|'high')
+    on(event, fn) / off(event, fn)      events: ready, assembled, moodchange
+
+  Connecting a language model
+    getInstructions()         system prompt that teaches the model to use the avatar
+    readReply(text, done)     pass the reply so far while streaming (done=true at the end);
+                              applies [mood], [mood:0.5] and [gesture] tags, returns the clean text
+    registerMood(name, {description: 'when to use it', ...}) adds a mood to the instructions
+
+  Embedding (iframe):  quantum-cube.html?embed=1&bg=transparent&mood=happy&quality=high
+    frame.contentWindow.postMessage({type:'qcube', cmd:'setMood', args:['happy']}, origin)
+    The frame replies / emits {type:'qcube', event|result, ...} to the parent.
+    Add &parent=https://your.site to accept commands from that origin only.
+-->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quantum Cube</title>
+<link rel="icon" href="data:,">
+<style>
+  :root { --panel: rgba(14,18,28,.82); --line: rgba(255,255,255,.12); --accent: #2aa4ff; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; font: 13px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif; color: #e8eef8; }
+  canvas { position: fixed; inset: 0; width: 100%; height: 100%; display: block; touch-action: none; }
+  .panel { position: fixed; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px); }
+  #chat { right: 14px; top: 14px; bottom: 14px; width: 350px; display: flex; flex-direction: column; }
+  #moods { left: 14px; bottom: 14px; padding: 8px 10px 3px; max-width: calc(100vw - 400px); }
+  #moods button { padding: 3px 8px; font-size: 12px; }
+  header { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border-bottom: 1px solid var(--line); }
+  header b { flex: 1; }
+  #dot { width: 9px; height: 9px; border-radius: 50%; background: #777; }
+  #dot.ok { background: #38e08a; } #dot.bad { background: #ff5a4a; }
+  #log { flex: 1; overflow-y: auto; padding: 12px; display: flex; flex-direction: column; gap: 8px; }
+  .msg { padding: 7px 10px; border-radius: 10px; white-space: pre-wrap; overflow-wrap: anywhere; max-width: 92%; }
+  .user { align-self: flex-end; background: #1d5fa8; }
+  .bot { align-self: flex-start; background: rgba(255,255,255,.09); }
+  .note { align-self: center; color: #9fb0c8; font-size: 12px; text-align: center; }
+  .msg img { display: block; max-width: 100%; max-height: 180px; margin-top: 5px; border-radius: 6px; }
+  #pending { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 10px; }
+  #pending button { position: relative; padding: 0; margin-top: 8px; line-height: 0; }
+  #pending img { width: 56px; height: 56px; object-fit: cover; border-radius: 7px; }
+  .doc { display: inline-block; max-width: 220px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 3px 8px; border-radius: 6px; background: #0005; font-size: 12px; line-height: 18px; }
+  .msg .doc { display: block; margin-top: 5px; }
+  #pending button .doc { padding-right: 22px; }
+  #pending button::after { content: '×'; position: absolute; top: 2px; right: 2px; width: 16px; height: 16px; border-radius: 50%; background: #000c; font-size: 13px; line-height: 15px; }
+  details { padding: 6px 12px; border-bottom: 1px solid var(--line); max-height: 62%; overflow-y: auto; flex-shrink: 0; }
+  summary { cursor: pointer; color: #9fb0c8; }
+  label { display: block; margin: 6px 0 2px; color: #9fb0c8; }
+  input[type=text], input[type=password], textarea { width: 100%; background: rgba(0,0,0,.35); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; }
+  textarea { resize: none; }
+  form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
+  button { background: rgba(255,255,255,.08); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 5px 10px; font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  button.on { background: var(--accent); color: #04111f; }
+  .row { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 5px; }
+  #toggle { position: fixed; top: 14px; left: 14px; }
+  .hidden { display: none !important; }
+  body.embed .ui { display: none !important; }
+  @media (max-width: 760px) {
+    #chat { left: 8px; right: 8px; bottom: 8px; top: 56%; width: auto; }
+    #moods { display: none; }
+  }
+  #fail { position: fixed; inset: 0; display: none; place-items: center; background: #111; }
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="fail">This avatar needs WebGL2. Use a current Chrome, Edge, Firefox or Safari.</div>
+
+<button id="toggle" class="ui">Hide UI (H)</button>
+
+<div id="moods" class="panel ui">
+  <div class="row" id="moodButtons"></div>
+  <div class="row" id="gestureButtons"></div>
+  <div class="row">
+    <button id="bDemo">Demo tour</button><button id="bAssemble">Re-assemble</button>
+    <button id="bTalk">Talk</button><button id="bBg">Background</button>
+  </div>
+</div>
+
+<aside id="chat" class="panel ui">
+  <header><span id="dot"></span><b>Qube chat</b><button id="bClear">Clear</button></header>
+  <details id="settings">
+    <summary id="status">Connection settings</summary>
+    <label for="url">Server URL (empty = same origin as this page)</label><input id="url" type="text" spellcheck="false">
+    <label for="key">API key (<code>strata launch --show-key</code>)</label><input id="key" type="password" autocomplete="off">
+    <label><input id="remember" type="checkbox"> Remember key in this browser</label>
+    <label><input id="think" type="checkbox"> Let the model think first (slower)</label>
+    <p><button id="bConnect">Connect</button></p>
+    <label for="guide">Avatar instructions, sent to the model with every message</label>
+    <textarea id="guide" rows="7" spellcheck="false"></textarea>
+    <p><button id="bGuide" type="button">Reset instructions</button></p>
+  </details>
+  <div id="log"></div>
+  <div id="pending"></div>
+  <form id="form"><button id="bAttach" type="button" title="Attach pictures, text or code files (or paste / drop them)" aria-label="Attach files">📎</button><input id="file" type="file" multiple hidden><textarea id="input" rows="2" placeholder="Say something, or drop a picture or file..."></textarea><button id="send">Send</button></form>
+</aside>
+
+<script>
+'use strict';
+(() => {
+const params = new URLSearchParams(location.search);
+const embed = params.get('embed') === '1';
+if (embed) document.body.classList.add('embed');
+const canvas = document.getElementById('gl');
+const gl = canvas.getContext('webgl2', { antialias: false, alpha: true, premultipliedAlpha: true, powerPreference: 'high-performance' });
+if (!gl) { document.getElementById('fail').style.display = 'grid'; return; }
+const hdr = !!gl.getExtension('EXT_color_buffer_float');
+
+/* ---------- math ---------- */
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, t) => a + (b - a) * t;
+const smooth = t => { t = clamp(t, 0, 1); return t * t * (3 - 2 * t); };
+const easeOut = t => 1 - Math.pow(1 - clamp(t, 0, 1), 3);
+let seedState = 1337;
+const rand = () => (seedState = (seedState * 16807) % 2147483647) / 2147483647;
+
+function mul(a, b) {
+  const o = new Float32Array(16);
+  for (let c = 0; c < 4; c++) for (let r = 0; r < 4; r++)
+    o[c * 4 + r] = a[r] * b[c * 4] + a[4 + r] * b[c * 4 + 1] + a[8 + r] * b[c * 4 + 2] + a[12 + r] * b[c * 4 + 3];
+  return o;
+}
+function perspective(fovy, asp, n, f) {
+  const t = 1 / Math.tan(fovy / 2);
+  return new Float32Array([t / asp, 0, 0, 0, 0, t, 0, 0, 0, 0, (f + n) / (n - f), -1, 0, 0, 2 * f * n / (n - f), 0]);
+}
+function lookAtMatrix(e) {
+  let l = Math.hypot(...e); const z = e.map(v => v / l);
+  l = Math.hypot(z[2], z[0]); const x = [z[2] / l, 0, -z[0] / l];
+  const y = [z[1] * x[2] - z[2] * x[1], z[2] * x[0] - z[0] * x[2], z[0] * x[1] - z[1] * x[0]];
+  const d = a => -(a[0] * e[0] + a[1] * e[1] + a[2] * e[2]);
+  return new Float32Array([x[0], y[0], z[0], 0, x[1], y[1], z[1], 0, x[2], y[2], z[2], 0, d(x), d(y), d(z), 1]);
+}
+function bodyMatrix(p, yaw, pitch, roll, s) {
+  const cy = Math.cos(yaw), sy = Math.sin(yaw), cx = Math.cos(pitch), sx = Math.sin(pitch), cz = Math.cos(roll), sz = Math.sin(roll);
+  const Ry = new Float32Array([cy, 0, -sy, 0, 0, 1, 0, 0, sy, 0, cy, 0, 0, 0, 0, 1]);
+  const Rx = new Float32Array([1, 0, 0, 0, 0, cx, sx, 0, 0, -sx, cx, 0, 0, 0, 0, 1]);
+  const Rz = new Float32Array([cz, sz, 0, 0, -sz, cz, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1]);
+  const m = mul(mul(Ry, Rx), Rz);
+  for (let i = 0; i < 12; i++) m[i] *= s;
+  m[12] = p[0]; m[13] = p[1]; m[14] = p[2];
+  return m;
+}
+const srgbToLin = hex => [16, 8, 0].map(s => Math.pow(((hex >> s) & 255) / 255, 2.2));
+
+/* ---------- shaders ---------- */
+function program(vs, fs) {
+  const p = gl.createProgram();
+  for (const [type, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
+    const s = gl.createShader(type);
+    gl.shaderSource(s, '#version 300 es\nprecision highp float;\n' + src);
+    gl.compileShader(s);
+    if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s) + src);
+    gl.attachShader(p, s);
+  }
+  gl.linkProgram(p);
+  if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+  const u = {};
+  for (let i = 0; i < gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS); i++) {
+    const n = gl.getActiveUniform(p, i).name;
+    u[n.replace('[0]', '')] = gl.getUniformLocation(p, n);
+  }
+  return { p, u };
+}
+const FULL_VS = `out vec2 uv; void main(){ vec2 p=vec2((gl_VertexID<<1)&2, gl_VertexID&2); uv=p; gl_Position=vec4(p*2.-1.,0,1); }`;
+const HASH = `float h21(vec2 p){ vec3 q=fract(vec3(p.xyx)*.1031); q+=dot(q,q.yzx+33.33); return fract((q.x+q.y)*q.z); }`;
+
+// One-time bake of 64 coal surface tiles: RG = normal, B = scratches, A = mottling
+const bakeProg = program(FULL_VS, `in vec2 uv; out vec4 o; ${HASH}
+float vn(vec2 p){ vec2 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+  return mix(mix(h21(i),h21(i+vec2(1,0)),f.x), mix(h21(i+vec2(0,1)),h21(i+1.),f.x), f.y); }
+float fbm(vec2 p){ float a=.5, s=0.; for(int i=0;i<5;i++){ s+=a*vn(p); p=p*2.07+17.3; a*=.5; } return s; }
+float cells(vec2 p){ vec2 i=floor(p), f=fract(p); float d=8., d2=8.;
+  for(int y=-1;y<=1;y++) for(int x=-1;x<=1;x++){ vec2 g=vec2(x,y);
+    vec2 r=g+vec2(h21(i+g),h21(i+g+91.7))-f; float l=dot(r,r); if(l<d){d2=d;d=l;} else if(l<d2) d2=l; }
+  return sqrt(d2)-sqrt(d); }
+float scratches(vec2 p, float id){ float s=0.;
+  for(int k=0;k<11;k++){ float fk=float(k)+id*13.;
+    vec2 a=vec2(h21(vec2(fk,1.3)),h21(vec2(fk,7.1)));
+    float ang=h21(vec2(id,2.2))*6.28+(h21(vec2(fk,3.7))-.5)*(k<6?.7:6.28);
+    float len=.08+.55*pow(h21(vec2(fk,9.9)),2.);
+    vec2 d=vec2(cos(ang),sin(ang)), q=p-a; float t=clamp(dot(q,d),0.,len);
+    float w=.0016+.004*h21(vec2(fk,5.5));
+    float dist=length(q-d*t + d.yx*vec2(-1,1)*(vn(p*23.+fk)-.5)*.012);
+    s=max(s, smoothstep(w,w*.2,dist)*sin(3.14159*t/len*.9+.15)*(.35+.65*h21(vec2(fk,4.4)))); }
+  return s; }
+float height(vec2 p, float id){ vec2 o=vec2(id*7.31, id*3.17);
+  float h=fbm(p*4.+o)*.9 + fbm(p*17.+o)*.22;
+  h+=smoothstep(0.,.35,cells(p*(3.+mod(id,3.))+o+fbm(p*6.+o)))*.22;
+  h-=smoothstep(.68,.82,vn(p*22.+o))*.16;
+  return h - scratches(p,id)*.12; }
+void main(){ vec2 g=uv*8.; vec2 t=floor(g), p=fract(g); float id=t.x+t.y*8.;
+  float e=1./256., h=height(p,id);
+  vec2 n=vec2(h-height(p+vec2(e,0),id), h-height(p+vec2(0,e),id))*13.;
+  float m=clamp(fbm(p*3.+id*11.)*1.3-.15 + (vn(p*60.+id)-.5)*.35, 0.,1.);
+  o=vec4(clamp(n*.5+.5,0.,1.), scratches(p,id), m); }`);
+
+const SKY = `
+uniform vec3 uTint; uniform float uDark;
+vec3 sky(float y){
+  vec3 top=vec3(.56,.57,.52), mid=vec3(.76,.77,.72), hor=vec3(.23,.62,.72), low=vec3(.10,.27,.46);
+  vec3 c=mix(low,hor,smoothstep(0.,.36,y)); c=mix(c,mid,smoothstep(.34,.62,y)); c=mix(c,top,smoothstep(.65,1.,y));
+  vec3 d=mix(vec3(.004,.006,.014),vec3(.022,.035,.072),smoothstep(0.,.45,y)); d=mix(d,vec3(.006,.008,.018),smoothstep(.45,1.,y));
+  return mix(c,d,uDark); }`;
+
+const cubeProg = program(`
+layout(location=0) in vec3 aPos; layout(location=1) in vec3 aNormal;
+layout(location=2) in vec4 iPos; layout(location=3) in vec4 iQuat; layout(location=4) in vec4 iEmit;
+layout(location=5) in vec4 iExtra; layout(location=6) in vec4 iRest;
+uniform mat4 uViewProj, uBody;
+out vec3 vWorld, vN, vObj, vObjN, vRest, vAx, vAy, vAz, vIn; out vec4 vEmit, vExtra;
+vec3 rot(vec4 q, vec3 v){ return v+2.*cross(q.xyz, cross(q.xyz,v)+q.w*v); }
+vec3 h3(vec3 p){ p=fract(p*vec3(.1031,.103,.0973)); p+=dot(p,p.yxz+33.33); return fract((p.xxy+p.yxx)*p.zyx); }
+void main(){
+  vec3 c=sign(aPos);
+  vec3 pos=aPos + (h3(c*3.7+iExtra.y*97.+5.)-.5)*.05;
+  vec3 local=rot(iQuat, pos*iPos.w) + iPos.xyz;
+  mat3 B=mat3(uBody);
+  vec4 w=uBody*vec4(local,1);
+  vWorld=w.xyz; vObj=aPos; vObjN=aNormal; vRest=iRest.xyz+aPos;
+  vAx=normalize(B*rot(iQuat,vec3(1,0,0))); vAy=normalize(B*rot(iQuat,vec3(0,1,0))); vAz=normalize(B*rot(iQuat,vec3(0,0,1)));
+  vN=mat3(vAx,vAy,vAz)*aNormal;
+  vIn=normalize(B*-iPos.xyz + 1e-4);
+  vEmit=iEmit; vExtra=iExtra;
+  gl_Position=uViewProj*w;
+}`, `
+in vec3 vWorld, vN, vObj, vObjN, vRest, vAx, vAy, vAz, vIn; in vec4 vEmit, vExtra;
+uniform sampler2D uCoal; uniform vec3 uCam, uFaceColor; uniform float uLoose, uEnergy, uTime;
+out vec4 o; ${HASH} ${SKY}
+vec3 light(vec3 N, vec3 V, vec3 L, vec3 col, float rough, vec3 albedo, vec3 F0){
+  float nl=max(dot(N,L),0.); if(nl<=0.) return vec3(0);
+  vec3 H=normalize(L+V); float nh=max(dot(N,H),0.), a2=rough*rough*rough*rough;
+  float d=a2/(3.14159*pow(nh*nh*(a2-1.)+1.,2.)+1e-5);
+  vec3 F=F0+(1.-F0)*pow(1.-max(dot(V,H),0.),5.);
+  return (albedo + F*min(d,12.)*.25)*col*nl; }
+void main(){
+  vec3 a=abs(vObjN);
+  int face; vec2 st; vec3 T,B;
+  if(a.x>a.y && a.x>a.z){ face=vObjN.x>0.?0:1; st=vObj.zy; T=vAz; B=vAy; }
+  else if(a.y>a.z){ face=vObjN.y>0.?2:3; st=vObj.xz; T=vAx; B=vAz; }
+  else { face=vObjN.z>0.?4:5; st=vObj.xy; T=vAx; B=vAy; }
+  float r=h21(vec2(vExtra.y*311., float(face)+.5));
+  float tile=floor(r*64.);
+  vec2 flip=vec2(fract(r*137.)<.5?-1.:1., fract(r*271.)<.5?-1.:1.);
+  vec2 cell=vec2(mod(tile,8.), floor(tile/8.));
+  vec2 tuv=(cell + clamp(st*flip*.94+.5, .02,.98))/8.;
+  vec4 tx=textureGrad(uCoal, tuv, dFdx(st)*.117, dFdy(st)*.117);
+  vec2 bump=(tx.rg*2.-1.)*flip;
+  vec3 N=normalize(vN + (T*bump.x + B*bump.y)*.85);
+  vec3 V=normalize(uCam-vWorld);
+  if(dot(N,V)<0.) N=normalize(N - V*dot(N,V)*1.6);
+
+  float tone=max(.15, .25+1.5*tx.a + (h21(vec2(vExtra.y,2.))-.5)*1.1);
+  vec3 albedo=vec3(.011,.0095,.0095)*tone;
+  float rough=clamp(.66 - tx.a*.26 - tx.b*.22, .28,.8);
+  vec3 F0=vec3(.042,.034,.03)*tone + tx.b*vec3(.62,.5,.4);
+  float edge=smoothstep(.405,.47, max(max(min(abs(vObj.x),abs(vObj.y)), min(abs(vObj.y),abs(vObj.z))), min(abs(vObj.x),abs(vObj.z))));
+  F0+=edge*.012; rough=mix(rough,.46,edge);
+
+  float shell=max(max(abs(vRest.x),abs(vRest.y)),abs(vRest.z));
+  float ao=mix(mix(.06,1.,smoothstep(3.9,5.,shell)), 1., clamp(uLoose*.8,0.,.8));
+
+  vec3 col=light(N,V,normalize(vec3(.96,.24,.12)), vec3(1.,.40,.15)*7.5, rough,albedo,F0);
+  col+=light(N,V,normalize(vec3(-.65,.55,-.5)), vec3(.25,.55,1.)*3.2, rough,albedo,F0);
+  col+=light(N,V,normalize(vec3(.1,1.,.3)), vec3(.9,.92,1.)*1.1, rough,albedo,F0);
+  col+=light(N,V,normalize(vec3(.35,-.8,.2)), vec3(.15,.6,.85)*.8, rough,albedo,F0);
+  vec3 R=reflect(-V,N);
+  float fres=pow(1.-max(dot(N,V),0.),5.);
+  col+=sky(clamp(R.y*.6+.5,0.,1.))*(F0*.22 + fres*.07*(1.-rough)) + albedo*sky(clamp(N.y*.5+.5,0.,1.))*.7;
+  col*=ao;
+
+  float front=face==4?1.:0.;
+  col*=1.-.72*front*smoothstep(3.6,4.6,vRest.z);   // the face side reads as a near black screen
+  vec3 core=uFaceColor*(.35+.65*ao);
+  col+=core*uEnergy*pow(max(dot(N,vIn),0.),1.5)*(1.-smoothstep(3.5,5.2,shell))*.9;
+  col+=uFaceColor*vExtra.x*(front>0.? .01 : .09*(.4+tx.a));
+  col+=uFaceColor*uEnergy*fres*.06;
+
+  float inten=vEmit.a;
+  float panel=1.-smoothstep(.33,.52,max(abs(st.x),abs(st.y)))*.22;
+  vec3 lit=vEmit.rgb*(.68+.2*tx.a)*panel + tx.b*.03;
+  float mask=clamp(inten,0.,1.)*front;
+  col=mix(col, lit, mask) + vEmit.rgb*inten*(1.-front)*.07;
+
+  float g=vExtra.z;
+  col+=uFaceColor*g*(edge*1.4 + step(.86,fract(vRest.y*9.+uTime*13.))*.5);
+  o=vec4(col, .5+.5*clamp(mask+g*.5,0.,1.));
+}`);
+
+const sparkProg = program(`
+layout(location=0) in vec4 aSeed; uniform mat4 uViewProj; uniform float uTime, uAmount, uSize; out float vA;
+void main(){
+  float life=fract(uTime*(.12+.25*aSeed.w)+aSeed.x*7.);
+  float th=aSeed.y*6.283+uTime*(aSeed.w-.5)*1.6, ph=acos(aSeed.z*2.-1.), r=6.2+life*5.;
+  vec3 p=r*vec3(sin(ph)*cos(th), cos(ph), sin(ph)*sin(th));
+  gl_Position=uViewProj*vec4(p,1);
+  vA=sin(life*3.14159)*step(aSeed.x,uAmount);
+  gl_PointSize=uSize*(.5+aSeed.w)*step(.001,vA);
+}`, `
+in float vA; uniform vec3 uFaceColor; out vec4 o;
+void main(){ vec2 p=abs(gl_PointCoord-.5); float a=vA*step(max(p.x,p.y),.4); if(a<.02) discard; o=vec4(uFaceColor*a*1.5, a); }`);
+
+const preProg = program(FULL_VS, `in vec2 uv; uniform sampler2D uTex; uniform vec2 uTexel; out vec4 o;
+vec3 s(vec2 d){ vec4 c=texture(uTex,uv+d*uTexel); float e=clamp(c.a*2.-1.,0.,1.); return pow(max(c.rgb,0.),vec3(2.1))*e; }
+void main(){ o=vec4((s(vec2(-.5))+s(vec2(.5))+s(vec2(-.5,.5))+s(vec2(.5,-.5)))*.25,1); }`);
+const downProg = program(FULL_VS, `in vec2 uv; uniform sampler2D uTex; uniform vec2 uTexel; out vec4 o;
+void main(){ vec3 c=texture(uTex,uv).rgb*4.;
+  for(int x=-1;x<=1;x+=2) for(int y=-1;y<=1;y+=2) c+=texture(uTex,uv+vec2(x,y)*uTexel).rgb;
+  o=vec4(c/8.,1); }`);
+const upProg = program(FULL_VS, `in vec2 uv; uniform sampler2D uTex; uniform vec2 uTexel; out vec4 o;
+void main(){ vec3 c=vec3(0);
+  for(int x=-1;x<=1;x++) for(int y=-1;y<=1;y++) c+=texture(uTex,uv+vec2(x,y)*uTexel).rgb*float((2-abs(x))*(2-abs(y)));
+  o=vec4(c/16.,1); }`);
+
+const compProg = program(FULL_VS, `in vec2 uv; out vec4 o; ${HASH} ${SKY}
+uniform sampler2D uScene, uBloom0, uBloom2; uniform float uTime, uGlitch, uClear; uniform vec4 uShadow; uniform vec2 uRes;
+vec3 tone(vec3 c){ return mix(c, .8+.2*(1.-exp(-(c-.8)/.2)), step(.8,c)); }
+void main(){
+  vec2 p=uv;
+  if(uGlitch>.001){ float row=floor(uv.y*34.), t=floor(uTime*18.);
+    p.x+=(h21(vec2(row,t))-.5)*.035*uGlitch*step(.82,h21(vec2(row+7.,t))); }
+  vec4 s=texture(uScene,p);
+  if(uGlitch>.001){ s.r=texture(uScene,p+vec2(.004*uGlitch,0)).r; s.b=texture(uScene,p-vec2(.004*uGlitch,0)).b; }
+  float cov=clamp(s.a*2.,0.,1.);
+  vec3 bg=sky(uv.y);
+  float band=exp(-pow((uv.y-.36)*7.,2.))*smoothstep(1.,0.,uv.x);
+  bg=mix(bg, mix(vec3(.02,.58,.72),uTint,.6), band*.5*(1.-uDark*.7));
+  bg=mix(bg, uTint, (.07+.1*uDark)*exp(-length((uv-vec2(uShadow.x,.5))*vec2(uRes.x/uRes.y,1))*2.2));
+  bg*=1.-.28*smoothstep(.35,1.1,length(uv-.5));
+  vec2 d=(uv-uShadow.xy)/uShadow.zw;
+  bg*=1.-.34*exp(-dot(d,d)*2.);
+  vec3 bloom=texture(uBloom0,p).rgb*.75 + texture(uBloom2,p).rgb*.45;
+  bloom*=1.-clamp(s.a*2.-1.,0.,1.)*.85;   // keep the lit panels their own colour
+  vec3 col=s.rgb + bg*(1.-cov)*(1.-uClear);
+  col=tone(col + bloom);
+  float alpha=mix(1., clamp(cov+max(bloom.r,max(bloom.g,bloom.b)),0.,1.), uClear);
+  vec3 g=pow(max(col,0.),vec3(1./2.2)) + (h21(uv*uRes+fract(uTime))-.5)/128.*(1.-uClear);
+  o=vec4(g*mix(1.,step(.004,alpha),uClear), alpha);
+  o.rgb=min(o.rgb, vec3(o.a));
+}`);
+
+/* ---------- geometry ---------- */
+const N = 1000, STRIDE = 20;
+function chamferCube(b) {
+  const out = [], h = 0.5, i = h - b;
+  const tri = (a, c, d) => {
+    const u = [0, 1, 2].map(k => c[0][k] - a[0][k]), v = [0, 1, 2].map(k => d[0][k] - a[0][k]);
+    const n = [u[1] * v[2] - u[2] * v[1], u[2] * v[0] - u[0] * v[2], u[0] * v[1] - u[1] * v[0]];
+    const outward = n[0] * a[0][0] + n[1] * a[0][1] + n[2] * a[0][2] > 0;
+    for (const p of outward ? [a, c, d] : [a, d, c]) out.push(...p[0], ...p[1]);
+  };
+  // vertex of corner s lying on the face of the given axis
+  const vert = (s, axis) => [[0, 1, 2].map(k => s[k] * (k === axis ? h : i)), [0, 1, 2].map(k => k === axis ? s[k] : 0)];
+  const corner = (axis, sa, u, su, v, sv) => { const s = []; s[axis] = sa; s[u] = su; s[v] = sv; return s; };
+  for (let axis = 0; axis < 3; axis++) for (const sa of [-1, 1]) {
+    const u = (axis + 1) % 3, v = (axis + 2) % 3;
+    const q = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([a, c]) => vert(corner(axis, sa, u, a, v, c), axis));
+    tri(q[0], q[1], q[2]); tri(q[0], q[2], q[3]);
+  }
+  for (let axis = 0; axis < 3; axis++) {
+    const u = (axis + 1) % 3, v = (axis + 2) % 3;
+    for (const su of [-1, 1]) for (const sv of [-1, 1]) {
+      const s0 = corner(axis, -1, u, su, v, sv), s1 = corner(axis, 1, u, su, v, sv);
+      const q = [vert(s0, u), vert(s1, u), vert(s1, v), vert(s0, v)];
+      tri(q[0], q[1], q[2]); tri(q[0], q[2], q[3]);
+    }
+  }
+  for (const x of [-1, 1]) for (const y of [-1, 1]) for (const z of [-1, 1]) tri(vert([x, y, z], 0), vert([x, y, z], 1), vert([x, y, z], 2));
+  return new Float32Array(out);
+}
+const mesh = chamferCube(0.055);
+const cubeVao = gl.createVertexArray();
+gl.bindVertexArray(cubeVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, mesh, gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 3, gl.FLOAT, false, 24, 0);
+gl.enableVertexAttribArray(1); gl.vertexAttribPointer(1, 3, gl.FLOAT, false, 24, 12);
+const instData = new Float32Array(N * STRIDE);
+const instBuf = gl.createBuffer();
+gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+gl.bufferData(gl.ARRAY_BUFFER, instData.byteLength, gl.DYNAMIC_DRAW);
+for (let a = 0; a < 5; a++) {
+  gl.enableVertexAttribArray(2 + a); gl.vertexAttribPointer(2 + a, 4, gl.FLOAT, false, STRIDE * 4, a * 16); gl.vertexAttribDivisor(2 + a, 1);
+}
+const SPARKS = 260;
+const sparkVao = gl.createVertexArray();
+gl.bindVertexArray(sparkVao);
+gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(SPARKS * 4).map(rand), gl.STATIC_DRAW);
+gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 4, gl.FLOAT, false, 0, 0);
+const emptyVao = gl.createVertexArray();
+
+/* ---------- render targets ---------- */
+const fmt = hdr ? [gl.RGBA16F, gl.HALF_FLOAT] : [gl.RGBA8, gl.UNSIGNED_BYTE];
+function target(w, h) {
+  const tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texImage2D(gl.TEXTURE_2D, 0, fmt[0], w, h, 0, gl.RGBA, fmt[1], null);
+  for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.LINEAR], [gl.TEXTURE_MAG_FILTER, gl.LINEAR], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]])
+    gl.texParameteri(gl.TEXTURE_2D, k, v);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  return { tex, fbo, w, h };
+}
+const QUALITY = { low: { dpr: 1, msaa: 0 }, medium: { dpr: 1.35, msaa: 2 }, high: { dpr: 1.75, msaa: 4 } };
+let quality = QUALITY[params.get('quality')] ? params.get('quality') : 'high';
+let renderScale = 1, scene = null, msaaFbo = null, msaaBufs = [], bloom = [], W = 0, H = 0;
+function resize(force) {
+  const q = QUALITY[quality];
+  const dpr = Math.min(window.devicePixelRatio || 1, q.dpr) * renderScale;
+  const w = Math.max(2, Math.round(canvas.clientWidth * dpr)), h = Math.max(2, Math.round(canvas.clientHeight * dpr));
+  if (!force && w === W && h === H) return;
+  W = canvas.width = w; H = canvas.height = h;
+  for (const t of [scene, ...bloom]) if (t) { gl.deleteTexture(t.tex); gl.deleteFramebuffer(t.fbo); }
+  msaaBufs.forEach(b => gl.deleteRenderbuffer(b)); if (msaaFbo) gl.deleteFramebuffer(msaaFbo);
+  scene = target(W, H);
+  const samples = Math.min(q.msaa, hdr ? gl.getInternalformatParameter(gl.RENDERBUFFER, fmt[0], gl.SAMPLES)[0] || 0 : gl.getParameter(gl.MAX_SAMPLES));
+  msaaFbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
+  msaaBufs = [[fmt[0], gl.COLOR_ATTACHMENT0], [gl.DEPTH_COMPONENT24, gl.DEPTH_ATTACHMENT]].map(([f, at]) => {
+    const rb = gl.createRenderbuffer();
+    gl.bindRenderbuffer(gl.RENDERBUFFER, rb);
+    gl.renderbufferStorageMultisample(gl.RENDERBUFFER, samples, f, W, H);
+    gl.framebufferRenderbuffer(gl.FRAMEBUFFER, at, gl.RENDERBUFFER, rb);
+    return rb;
+  });
+  bloom = [];
+  for (let i = 1; i <= 5; i++) bloom.push(target(Math.max(1, W >> i), Math.max(1, H >> i)));
+}
+
+function bakeCoal() {
+  const size = 2048, tex = gl.createTexture();
+  gl.bindTexture(gl.TEXTURE_2D, tex);
+  gl.texStorage2D(gl.TEXTURE_2D, 12, gl.RGBA8, size, size);
+  const fbo = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+  gl.viewport(0, 0, size, size);
+  gl.useProgram(bakeProg.p); gl.bindVertexArray(emptyVao);
+  gl.enable(gl.SCISSOR_TEST);
+  for (let y = 0; y < 8; y++) for (let x = 0; x < 8; x++) {   // tile by tile: avoids a GPU watchdog stall on slower hardware
+    gl.scissor(x * 256, y * 256, 256, 256); gl.drawArrays(gl.TRIANGLES, 0, 3); gl.flush();
+  }
+  gl.disable(gl.SCISSOR_TEST);
+  gl.deleteFramebuffer(fbo);
+  gl.generateMipmap(gl.TEXTURE_2D);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+  const aniso = gl.getExtension('EXT_texture_filter_anisotropic');
+  if (aniso) gl.texParameterf(gl.TEXTURE_2D, aniso.TEXTURE_MAX_ANISOTROPY_EXT, 8);
+  return tex;
+}
+const coal = bakeCoal();
+
+/* ---------- faces ---------- */
+const rows = s => s.split('/');
+const EYES = {
+  open:   rows('........../........../..#....#../..#....#../..........'),
+  blink:  rows('........../........../........../.##....##./..........'),
+  happy:  rows('........../........../..#....#../.#.#..#.#./..........'),
+  wide:   rows('........../.##....##./.##....##./.##....##./..........'),
+  angry:  rows('........../.#......#./..##..##../...#..#.../..........'),
+  sad:    rows('........../........../...#..#.../.##....##./..........'),
+  dizzyA: rows('........../.#.#..#.#./..#....#../.#.#..#.#./..........'),
+  dizzyB: rows('........../..#....#../.#.#..#.#./..#....#../..........'),
+  confused:rows('........../.##......./.##....#../.......#../..........'),
+  heart:  rows('........../.#.#..#.#./.###..###./..#....#../..........'),
+  think:  rows('........../..#....#../..#....#../........../..........'),
+  scared: rows('........../.###..###./.#.#..#.#./.###..###./..........'),
+  closed: rows('........../........../........../.###..###./..........'),
+  wink:   rows('........../........../..#......./..#....##./..........'),
+  nerd:   rows('.###..###./#...##...#/#.#.##.#.#/#...##...#/.###..###.'),
+  nerdBlink: rows('.###..###./#...##...#/#...##...#/#...##...#/.###..###.'),
+  lol:    rows('........../.#......#./..#....#../.#......#./..........')
+};
+const MOUTH = {
+  flat:   rows('........../........../..######../........../..........'),
+  smile:  rows('........../..#....#../...####.../........../..........'),
+  grin:   rows('.########./.#++++++#./..#++++#../...####.../..........'),
+  frown:  rows('........../...####.../..#....#../........../..........'),
+  gritted:rows('........../.########./.#.#..#.#./.########./..........'),
+  o:      rows('...####.../...#..#.../...####.../........../..........'),
+  wavy:   rows('........../...#...#../..#.#.#.#./.....#..../..........'),
+  chaosA: rows('........../..#.#.#.#./.#.#.#.#../........../..........'),
+  chaosB: rows('........../.#.#.#.#../..#.#.#.#./........../..........'),
+  small:  rows('........../........../....##..../........../..........'),
+  cat:    rows('........../..#.##.#../...#..#.../........../..........'),
+  dotsA:  rows('........../........../..#......./........../..........'),
+  dotsB:  rows('........../........../..#.#...../........../..........'),
+  dotsC:  rows('........../........../..#.#.#.../........../..........'),
+  nerd:   rows('........../..#....#../...####.../....++..../..........'),
+  laugh:  rows('.########./.########./..######../...####.../..........'),
+  talk1:  rows('........../........../...####.../........../..........'),
+  talk2:  rows('........../..######../..#++++#../..######../..........'),
+  talk3:  rows('...####.../..#++++#../..#++++#../...####.../..........')
+};
+
+/* ---------- moods ---------- */
+// spacing: block distance, mis: offset, tumble: rotation (rad), vib: tremble, energy: inner glow and sparks
+const BASE = { color: 0x0a8cf5, eyes: 'open', mouth: 'flat', spacing: 1, mis: 0.012, tumble: 0.014, vib: 0.012, speed: 1, energy: 0, glitch: 0.5, move: () => ({}) };
+const MOODS = {
+  neutral:     { move: t => ({ y: Math.sin(t * 0.9) * 0.25 }) },
+  happy:       { color: 0x12a8ff, mouth: 'smile', speed: 1.2, move: t => ({ y: Math.abs(Math.sin(t * 2.2)) * 0.55, roll: Math.sin(t * 1.1) * 0.05 }) },
+  excited:     { color: 0xffc31f, eyes: 'happy', mouth: 'grin', spacing: 1.13, mis: 0.09, tumble: 0.13, vib: 0.05, speed: 2.6, energy: 0.65, glitch: 3,
+                 move: t => ({ y: Math.abs(Math.sin(t * 5.4)) * 1.1, yaw: Math.sin(t * 3.1) * 0.2, roll: Math.sin(t * 5.4) * 0.07, scale: 1 + Math.sin(t * 10.8) * 0.012 }) },
+  lol:         { color: 0xffe838, eyes: 'lol', mouth: ['grin', 'laugh'], frameRate: 8, spacing: 1.09, mis: 0.06, tumble: 0.09, vib: 0.03, speed: 2.2, energy: 0.5, glitch: 2,
+                 move: t => ({ y: Math.abs(Math.sin(t * 8)) * 0.6, pitch: -0.14 + Math.sin(t * 16) * 0.035, roll: Math.sin(t * 2.6) * 0.16, yaw: Math.sin(t * 1.9) * 0.12 }) },
+  nerd:        { color: 0x22ff66, eyes: 'nerd', mouth: 'nerd', spacing: 1.012, energy: 0.2, wave: 0.6,
+                 move: t => ({ y: Math.sin(t * 1.5) * 0.2, pitch: 0.06 + Math.max(0, Math.sin(t * 2.1)) * 0.05, roll: -0.08 + Math.sin(t * 0.7) * 0.03 }) },
+  sad:         { color: 0x2a55d8, eyes: 'sad', mouth: 'frown', spacing: 1.015, mis: 0.03, tumble: 0.035, speed: 0.45, sag: 1,
+                 move: t => ({ y: -1.1 + Math.sin(t * 0.6) * 0.15, pitch: 0.2, roll: Math.sin(t * 0.4) * 0.05 }) },
+  angry:       { color: 0xff2410, eyes: 'angry', mouth: 'gritted', spacing: 1.15, mis: 0.12, tumble: 0.17, vib: 0.085, speed: 3.2, energy: 0.8, glitch: 5,
+                 move: t => ({ x: Math.sin(t * 41) * 0.12 + Math.sin(t * 27) * 0.08, y: Math.sin(t * 33) * 0.06, z: Math.pow(Math.max(0, Math.sin(t * 2.4)), 6) * 2.2, pitch: 0.12, roll: Math.sin(t * 19) * 0.018 }) },
+  overwhelmed: { color: 0xc03cff, eyes: ['dizzyA', 'dizzyB'], mouth: ['chaosA', 'chaosB'], frameRate: 2, spacing: 1.2, mis: 0.16, tumble: 0.27, vib: 0.06, speed: 2.4, energy: 1, glitch: 12, swirl: 1,
+                 move: t => ({ x: Math.sin(t * 2.3) * 0.5, y: Math.sin(t * 3.1) * 0.35, yaw: Math.sin(t * 1.7) * 0.18, pitch: Math.sin(t * 2.9) * 0.1, roll: Math.sin(t * 2.3) * 0.13 }) },
+  surprised:   { color: 0x7fe4ff, eyes: 'wide', mouth: 'o', spacing: 1.1, mis: 0.04, tumble: 0.05, vib: 0.025, energy: 0.35, kick: 1.6,
+                 move: t => ({ y: 0.5, z: -0.8, pitch: -0.13 }) },
+  thinking:    { color: 0x19e6c1, eyes: 'think', mouth: ['dotsA', 'dotsB', 'dotsC'], frameRate: 3, speed: 1.1, energy: 0.2, wave: 1, look: [1, 0],
+                 move: t => ({ y: Math.sin(t * 0.8) * 0.2, yaw: Math.sin(t * 0.7) * 0.14, pitch: -0.07, roll: 0.09 }) },
+  listening:   { color: 0x22d4ff, mouth: 'small', spacing: 1.008, speed: 0.9, move: t => ({ y: Math.sin(t * 1.2) * 0.15, z: 1.1, pitch: 0.04, roll: -0.05 }) },
+  love:        { color: 0xff3d8f, eyes: 'heart', mouth: 'cat', spacing: 1.035, energy: 0.3, beat: 1,
+                 move: t => ({ y: Math.sin(t * 1.4) * 0.35, roll: Math.sin(t * 0.9) * 0.1 }) },
+  confused:    { color: 0xff8a1c, eyes: 'confused', mouth: 'wavy', spacing: 1.045, mis: 0.08, tumble: 0.11, glitch: 3,
+                 move: t => ({ y: Math.sin(t) * 0.2, roll: 0.2 + Math.sin(t * 1.3) * 0.06, yaw: Math.sin(t * 0.8) * 0.12 }) },
+  scared:      { color: 0xc8f04a, eyes: 'scared', mouth: 'wavy', spacing: 0.985, mis: 0.025, tumble: 0.05, vib: 0.055, speed: 3.8, glitch: 2,
+                 move: t => ({ x: Math.sin(t * 47) * 0.07, z: -2, y: -0.3, pitch: -0.08, scale: 0.94 }) },
+  sleeping:    { color: 0x1f5a9c, eyes: 'closed', mouth: 'small', mis: 0.02, vib: 0.004, speed: 0.3, glitch: 0.05, dim: 0.45, zzz: 1,
+                 move: t => ({ y: -0.7 + Math.sin(t * 1.1) * 0.3, pitch: 0.13, roll: 0.09, scale: 1 + Math.sin(t * 1.1) * 0.012 }) }
+};
+
+/* ---------- state ---------- */
+const listeners = {};
+let parentOrigin = params.get('parent') || '*';
+function emit(event, detail) {
+  (listeners[event] || []).forEach(fn => { try { fn(detail); } catch (e) { console.error(e); } });
+  if (window.parent !== window) window.parent.postMessage({ type: 'qcube', event, detail }, parentOrigin);
+}
+
+const blocks = [];
+for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) for (let k = 0; k < 10; k++) {
+  const dir = [rand() - 0.5, rand() - 0.5, rand() - 0.5], len = Math.hypot(...dir) || 1;
+  blocks.push({
+    i, j, k, g: [i - 4.5, j - 4.5, k - 4.5], seed: rand(),
+    r: [rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1], axis: dir.map(v => v / len), phase: rand() * 6.283,
+    start: dir.map(v => v / len * (20 + rand() * 16)), delay: j * 0.21 + rand() * 0.45,
+    lit: 0, color: [0, 0.26, 0.91], glitch: 0
+  });
+}
+const cur = { spacing: 1, mis: 0.012, tumble: 0.014, vib: 0.012, speed: 1, energy: 0, sag: 0, swirl: 0, wave: 0, beat: 0, dim: 1, glitch: 0.5,
+  x: 0, y: 0, z: 0, yaw: 0, pitch: 0, roll: 0, scale: 1, color: srgbToLin(0x0a8cf5) };
+let moodName = 'neutral', mood = { ...BASE, ...MOODS.neutral }, intensity = 1, moodTimer = 0;
+let clock = 0, phaseClock = 0, moodClock = 0, assembleT = 0, assembled = false;
+let talking = false, talkTimer = 0, mouthLevel = null, talkShape = 0, talkShapeTimer = 0;
+let blinkTimer = 3, blink = 0, shock = 0, screenGlitch = 0, gestures = [], customFace = null, customColor = null;
+let pointer = [0, 0], forcedLook = null, orbit = [0.5, 0.07], dragging = null, background = 'sky', darkness = 0;
+
+function setMood(name, opts = {}) {
+  if (!MOODS[name]) { console.warn('Unknown mood: ' + name); return false; }
+  const changed = name !== moodName;
+  moodName = name; mood = { ...BASE, ...MOODS[name] };
+  intensity = clamp(opts.intensity ?? 1, 0, 1.5);
+  moodTimer = opts.duration > 0 ? opts.duration : 0;
+  if (changed) {
+    moodClock = 0; blink = 0.14;
+    shock = Math.max(shock, (mood.kick || (mood.energy > 0.5 ? 1 : 0.25)) * intensity);
+    screenGlitch = Math.max(screenGlitch, mood.energy > 0.5 ? 1 : 0.3);
+    emit('moodchange', { mood: name, intensity });
+    document.querySelectorAll('[data-mood]').forEach(b => b.classList.toggle('on', b.dataset.mood === name));
+  }
+  return true;
+}
+const GESTURES = {
+  nod: { len: 1.1, f: p => ({ pitch: Math.sin(p * Math.PI * 4) * 0.22 * (1 - p) }) },
+  shake: { len: 1.1, f: p => ({ yaw: Math.sin(p * Math.PI * 6) * 0.35 * (1 - p) }) },
+  bounce: { len: 1.2, f: p => ({ y: Math.abs(Math.sin(p * Math.PI * 3)) * 2 * (1 - p) }) },
+  spin: { len: 1.6, f: p => ({ yaw: smooth(p) * Math.PI * 2, spread: Math.sin(p * Math.PI) * 0.18 }) },
+  pulse: { len: 0.9, f: p => ({ spread: Math.sin(p * Math.PI) * 0.3 }) },
+  glitch: { len: 0.7, f: p => ({ glitch: 1 - p }) },
+  wink: { len: 0.7, f: () => ({ wink: true }) },
+  laugh: { len: 1.5, f: p => ({ y: Math.abs(Math.sin(p * Math.PI * 7)) * 0.9 * (1 - p * 0.6), pitch: -Math.sin(p * Math.PI) * 0.16, spread: Math.abs(Math.sin(p * Math.PI * 7)) * 0.07 }) }
+};
+function gesture(name) {
+  if (!GESTURES[name]) { console.warn('Unknown gesture: ' + name); return false; }
+  gestures = gestures.filter(g => g.name !== name).concat({ name, t: 0 });
+  return true;
+}
+
+/* ---------- simulation ---------- */
+const lit = new Float32Array(100), spill = new Float32Array(100), wanted = new Float32Array(100);
+function composeFace(dt) {
+  wanted.fill(0);
+  const frame = v => Array.isArray(v) ? v[Math.floor(moodClock * (mood.frameRate || 2)) % v.length] : v;
+  const paint = (bitmap, top, dx = 0, dy = 0) => bitmap.forEach((row, r) => {
+    for (let c = 0; c < row.length; c++) {
+      if (row[c] === '.') continue;
+      const x = clamp(c + dx, 0, 9), y = clamp(top + r + dy, 0, 9);
+      wanted[y * 10 + x] = row[c] === '+' ? 0.3 : 1;
+    }
+  });
+  if (customFace) { paint(customFace, 0); return; }
+
+  blinkTimer -= dt; blink -= dt;
+  if (blinkTimer < 0) { blink = 0.13; blinkTimer = 2 + Math.random() * 4; }
+  let eyes = frame(mood.eyes);
+  if (blink > 0 && eyes !== 'closed') eyes = eyes === 'nerd' ? 'nerdBlink' : 'blink';
+  if (gestures.some(g => g.name === 'wink')) eyes = 'wink';
+  const laughing = gestures.some(g => g.name === 'laugh');
+  if (laughing) eyes = 'lol';
+  const look = forcedLook || mood.look || pointer;
+  const calm = !['dizzyA', 'dizzyB', 'confused', 'nerd', 'nerdBlink'].includes(eyes);
+  paint(EYES[eyes], 0, calm ? Math.round(clamp(look[0], -1, 1) * 0.7) : 0, calm ? -Math.round(clamp(look[1], -1, 1) * 0.6) : 0);
+
+  let mouth = frame(mood.mouth);
+  if (laughing) mouth = Math.floor(clock * 8) % 2 ? 'laugh' : 'grin';
+  // a laugh keeps its own mouth while the reply is being "spoken"
+  else if (mouthLevel !== null || (talking && moodName !== 'lol')) {
+    talkShapeTimer -= dt;
+    if (mouthLevel !== null) talkShape = Math.round(clamp(mouthLevel, 0, 1) * 3);
+    else if (talkShapeTimer < 0) { talkShapeTimer = 0.08 + Math.random() * 0.09; talkShape = (talkShape + 1 + Math.floor(Math.random() * 3)) % 4; }
+    if (talkShape > 0) mouth = 'talk' + talkShape;
+  }
+  paint(MOUTH[mouth], 5);
+  if (moodName === 'sad') { const p = (moodClock * 0.45) % 1; wanted[(4 + Math.floor(p * 5)) * 10 + 1] = 0.55 * (1 - p); }
+  if (mood.zzz) for (let z = 0; z < 3; z++) { const p = (moodClock * 0.35 + z / 3) % 1; wanted[Math.round(3 - p * 3) * 10 + 8 + (z & 1)] = Math.sin(p * Math.PI) * 0.6; }
+}
+
+function update(dt) {
+  clock += dt; moodClock += dt;
+  if (moodTimer > 0 && (moodTimer -= dt) <= 0) setMood('neutral');
+  if (talkTimer > 0 && (talkTimer -= dt) <= 0) talking = false;
+
+  const k = 1 - Math.exp(-dt * 4.5), I = intensity;
+  for (const key of ['spacing', 'mis', 'tumble', 'vib', 'speed', 'glitch']) cur[key] = lerp(cur[key], lerp(BASE[key], mood[key], I), k);
+  for (const key of ['energy', 'sag', 'swirl', 'wave', 'beat']) cur[key] = lerp(cur[key], (mood[key] || 0) * I, k);
+  cur.dim = lerp(cur.dim, mood.dim || 1, k);
+  const color = customColor || srgbToLin(mood.color);
+  cur.color = cur.color.map((c, i) => lerp(c, color[i], k));
+  phaseClock += dt * cur.speed;
+
+  const motion = mood.move(moodClock);
+  const kb = 1 - Math.exp(-dt * 14);
+  for (const key of ['x', 'y', 'z', 'yaw', 'pitch', 'roll']) cur[key] = lerp(cur[key], (motion[key] || 0) * I, kb);
+  cur.scale = lerp(cur.scale, motion.scale || 1, kb);
+
+  let spread = 0, extra = { x: 0, y: 0, yaw: 0, pitch: 0 };
+  gestures = gestures.filter(g => (g.t += dt) < GESTURES[g.name].len);
+  for (const g of gestures) {
+    const r = GESTURES[g.name].f(g.t / GESTURES[g.name].len);
+    spread += r.spread || 0;
+    for (const key in extra) extra[key] += r[key] || 0;
+    if (r.glitch) screenGlitch = Math.max(screenGlitch, r.glitch);
+  }
+  shock *= Math.exp(-dt * 3.2);
+  screenGlitch *= Math.exp(-dt * 6);
+
+  composeFace(dt);
+  const kf = 1 - Math.exp(-dt * 22);
+  for (let c = 0; c < 100; c++) lit[c] = lerp(lit[c], wanted[c], kf);
+  for (let y = 0; y < 10; y++) for (let x = 0; x < 10; x++) {
+    let s = 0;
+    for (const [dx, dy, w] of [[0, 0, 0.8], [1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 0.5], [-1, -1, 0.5], [1, -1, 0.5], [-1, 1, 0.5]])
+      if (x + dx >= 0 && x + dx < 10) s += (lit[(y + dy) * 10 + x + dx] || 0) * w;
+    spill[y * 10 + x] = Math.min(1, s * 0.4);
+  }
+
+  if (!assembled) {
+    assembleT += dt;
+    if (assembleT >= 5) { assembled = true; shock = 0.7; screenGlitch = 0.6; emit('assembled'); }
+  }
+  const beat = cur.beat * Math.pow(Math.max(0, Math.sin(clock * 6)), 8) * 0.07;
+  const pc = phaseClock, t = clock;
+  const boot = assembled ? 1 : smooth((assembleT - 4.3) / 0.7);
+  const glitchChance = cur.glitch * dt / N;
+
+  for (let n = 0; n < N; n++) {
+    const b = blocks[n];
+    if (Math.random() < glitchChance) b.glitch = 1;
+    b.glitch = Math.max(0, b.glitch - dt * 3.5);
+    const outer = Math.max(Math.abs(b.g[0]), Math.abs(b.g[1]), Math.abs(b.g[2])) / 4.5;
+    // face blocks stay calmer so that expressions remain readable
+    const calm = b.k === 9 ? 0.5 : 1;
+    let spacing = cur.spacing + spread + beat + shock * 0.17 * (0.4 + b.seed);
+    let assembly = 1, blockSpread = 1;
+    if (!assembled) {
+      assembly = easeOut((assembleT - b.delay) / 1.5);
+      blockSpread = 1 - smooth((assembleT - 3.6 - (9 - b.j) * 0.03) / 1.1);
+      spacing += 0.62 * blockSpread;
+    }
+    const p = [b.g[0] * spacing, b.g[1] * spacing, b.g[2] * spacing];
+    const slow = pc * 1.3 + b.phase;
+    for (let a = 0; a < 3; a++) {
+      p[a] += b.r[a] * cur.mis * calm * (0.65 + 0.35 * Math.sin(slow + a * 2.1))
+            + Math.sin(pc * (17 + a * 4) + b.phase * (a + 2)) * cur.vib * calm * (0.5 + 0.5 * Math.sin(t * 1.7 + b.phase * 3));
+    }
+    if (cur.wave > 0.01) { const w = Math.pow(Math.max(0, Math.sin((b.g[0] + b.g[1] - b.g[2]) * 0.45 - t * 4)), 6) * 0.22 * cur.wave * outer; p[0] *= 1 + w * 0.12; p[1] *= 1 + w * 0.12; p[2] *= 1 + w * 0.12; }
+    if (cur.swirl > 0.01) {
+      const a = Math.sin(t * 1.9 + b.g[1] * 0.55) * 0.2 * cur.swirl * (b.k === 9 ? 0.25 : 1), c = Math.cos(a), s = Math.sin(a), x = p[0];
+      p[0] = c * x + s * p[2]; p[2] = -s * x + c * p[2];    }
+    if (cur.sag > 0.01) p[1] -= cur.sag * (b.seed > 0.93 && b.k !== 9 ? (0.35 + 0.35 * Math.sin(t * 0.7 + b.phase)) : 0) * outer;
+    if (b.glitch > 0) for (let a = 0; a < 3; a++) p[a] += (b.g[a] / 9 * 0.45 + b.r[a] * 0.12) * b.glitch * calm;
+
+    let angle = b.r[0] * cur.tumble * calm * (0.8 + 0.6 * Math.sin(slow * 1.4)) + Math.sin(pc * 23 + b.phase * 5) * cur.vib * 0.5 * calm
+              + shock * b.r[1] * 0.4 * calm + b.glitch * b.r[2] * 0.3;
+    let scale = 0.962 * (1 - b.glitch * 0.08);
+    if (!assembled) {
+      const away = 1 - assembly;
+      for (let a = 0; a < 3; a++) p[a] = lerp(b.start[a], p[a], assembly);
+      angle += away * (6 + b.r[1] * 4);
+      scale *= smooth((assembleT - b.delay) / 0.35);
+    }
+    const sn = Math.sin(angle / 2);
+
+    const front = b.k === 9, cell = (9 - b.j) * 10 + b.i;
+    const target = front ? lit[cell] : 0;
+    const flicker = 1 - b.glitch * 0.5 - (Math.random() < cur.energy * 0.025 ? 0.3 : 0);
+    const o = n * STRIDE, d = instData;
+    d[o] = p[0]; d[o + 1] = p[1]; d[o + 2] = p[2]; d[o + 3] = scale;
+    d[o + 4] = b.axis[0] * sn; d[o + 5] = b.axis[1] * sn; d[o + 6] = b.axis[2] * sn; d[o + 7] = Math.cos(angle / 2);
+    d[o + 8] = cur.color[0]; d[o + 9] = cur.color[1]; d[o + 10] = cur.color[2]; d[o + 11] = target * cur.dim * boot * flicker * (1 + beat * 4);
+    d[o + 12] = (b.k >= 8 ? spill[cell] : 0) * boot * cur.dim; d[o + 13] = b.seed; d[o + 14] = b.glitch; d[o + 15] = 0;
+    d[o + 16] = b.g[0]; d[o + 17] = b.g[1]; d[o + 18] = b.g[2]; d[o + 19] = 0;
+  }
+  return extra;
+}
+
+/* ---------- rendering ---------- */
+function pass(prog, src, dst, w, h) {
+  gl.bindFramebuffer(gl.FRAMEBUFFER, dst);
+  gl.viewport(0, 0, w, h);
+  gl.useProgram(prog.p);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, src.tex);
+  gl.uniform1i(prog.u.uTex, 0);
+  gl.uniform2f(prog.u.uTexel, 1 / src.w, 1 / src.h);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+let view = { shift: 0, lift: 0 };
+function render(extra, dt) {
+  resize();
+  const chat = document.getElementById('chat'), ui = !embed && !chat.classList.contains('hidden');
+  const narrow = canvas.clientWidth <= 760;
+  view.shift = lerp(view.shift, ui && !narrow ? 364 / canvas.clientWidth : 0, 1 - Math.exp(-dt * 5));
+  view.lift = lerp(view.lift, !ui ? 0 : narrow ? 0.44 : 0.16, 1 - Math.exp(-dt * 5));
+  const aspect = canvas.clientWidth / canvas.clientHeight;
+  const usable = aspect * (1 - view.shift) / (1 - view.lift);
+  const fovT = Math.tan(14 * Math.PI / 180);
+  const intro = assembled ? 0 : 1 - smooth((assembleT - 2.6) / 2.4);
+  const dist = Math.max(40, 9 / (fovT * usable)) / (1 - view.lift) * (1 + intro * 0.42) * (1 + Math.max(0, cur.spacing - 1) * 0.8);
+  const az = orbit[0] + Math.sin(clock * 0.21) * 0.05, el = orbit[1] + intro * 0.3 + Math.sin(clock * 0.17) * 0.02;
+  const cam = [dist * Math.sin(az) * Math.cos(el), dist * Math.sin(el), dist * Math.cos(az) * Math.cos(el)];
+  const proj = perspective(28 * Math.PI / 180, aspect, 1, 300);
+  proj[8] = view.shift; proj[9] = -view.lift;
+  const viewProj = mul(proj, lookAtMatrix(cam));
+  const look = forcedLook || pointer;
+  const body = bodyMatrix([cur.x + extra.x, cur.y + extra.y, cur.z],
+    cur.yaw + extra.yaw + look[0] * 0.12 + intro * -1.1,
+    cur.pitch + extra.pitch - look[1] * 0.08, cur.roll, cur.scale);
+
+  gl.bindFramebuffer(gl.FRAMEBUFFER, msaaFbo);
+  gl.viewport(0, 0, W, H);
+  gl.clearColor(0, 0, 0, 0); gl.clearDepth(1);
+  gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE);
+  gl.useProgram(cubeProg.p);
+  const u = cubeProg.u;
+  gl.uniformMatrix4fv(u.uViewProj, false, viewProj);
+  gl.uniformMatrix4fv(u.uBody, false, body);
+  gl.uniform3fv(u.uCam, cam);
+  gl.uniform3fv(u.uFaceColor, cur.color);
+  gl.uniform3fv(u.uTint, cur.color);
+  gl.uniform1f(u.uDark, darkness);
+  gl.uniform1f(u.uLoose, clamp((cur.spacing - 1) * 3 + shock + (assembled ? 0 : intro), 0, 1));
+  gl.uniform1f(u.uEnergy, cur.energy + shock * 0.5);
+  gl.uniform1f(u.uTime, clock);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, coal);
+  gl.uniform1i(u.uCoal, 0);
+  gl.bindVertexArray(cubeVao);
+  gl.bindBuffer(gl.ARRAY_BUFFER, instBuf);
+  gl.bufferSubData(gl.ARRAY_BUFFER, 0, instData);
+  gl.drawArraysInstanced(gl.TRIANGLES, 0, mesh.length / 6, N);
+
+  if (cur.energy > 0.03) {
+    gl.depthMask(false); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(sparkProg.p);
+    gl.uniformMatrix4fv(sparkProg.u.uViewProj, false, viewProj);
+    gl.uniform1f(sparkProg.u.uTime, clock);
+    gl.uniform1f(sparkProg.u.uAmount, cur.energy);
+    gl.uniform1f(sparkProg.u.uSize, H / 160);
+    gl.uniform3fv(sparkProg.u.uFaceColor, cur.color);
+    gl.bindVertexArray(sparkVao);
+    gl.drawArrays(gl.POINTS, 0, SPARKS);
+    gl.depthMask(true); gl.disable(gl.BLEND);
+  }
+  gl.bindFramebuffer(gl.READ_FRAMEBUFFER, msaaFbo);
+  gl.bindFramebuffer(gl.DRAW_FRAMEBUFFER, scene.fbo);
+  gl.blitFramebuffer(0, 0, W, H, 0, 0, W, H, gl.COLOR_BUFFER_BIT, gl.NEAREST);
+
+  gl.disable(gl.DEPTH_TEST); gl.disable(gl.CULL_FACE);
+  gl.bindVertexArray(emptyVao);
+  pass(preProg, scene, bloom[0].fbo, bloom[0].w, bloom[0].h);
+  for (let i = 1; i < bloom.length; i++) pass(downProg, bloom[i - 1], bloom[i].fbo, bloom[i].w, bloom[i].h);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE);
+  for (let i = bloom.length - 1; i > 0; i--) pass(upProg, bloom[i], bloom[i - 1].fbo, bloom[i - 1].w, bloom[i - 1].h);
+  gl.disable(gl.BLEND);
+
+  // soft shadow: project a point below the cube
+  const sp = [0, -9.5, 0, 1].map((_, r) => viewProj[4 + r] * -9.5 + viewProj[12 + r]);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+  gl.viewport(0, 0, W, H);
+  gl.useProgram(compProg.p);
+  const c = compProg.u;
+  [[scene, c.uScene], [bloom[0], c.uBloom0], [bloom[2], c.uBloom2]].forEach(([t, loc], i) => {
+    gl.activeTexture(gl.TEXTURE0 + i); gl.bindTexture(gl.TEXTURE_2D, t.tex); gl.uniform1i(loc, i);
+  });
+  gl.uniform3fv(c.uTint, cur.color);
+  gl.uniform1f(c.uDark, darkness);
+  gl.uniform1f(c.uTime, clock);
+  gl.uniform1f(c.uGlitch, screenGlitch);
+  gl.uniform1f(c.uClear, background === 'transparent' ? 1 : 0);
+  gl.uniform4f(c.uShadow, sp[0] / sp[3] * 0.5 + 0.5, sp[1] / sp[3] * 0.5 + 0.5, 3.4 / (dist * fovT * aspect) , 0.55 / (dist * fovT));
+  gl.uniform2f(c.uRes, W, H);
+  gl.drawArrays(gl.TRIANGLES, 0, 3);
+}
+
+let last = performance.now(), fps = 60, slowFor = 0;
+function frame(now) {
+  const real = (now - last) / 1000; last = now;
+  const dt = clamp(real, 0.001, 0.05);
+  if (real < 0.5) fps = lerp(fps, 1 / Math.max(real, 0.001), 0.05);
+  // lower the resolution if the GPU cannot keep up
+  slowFor = fps < 45 && assembled ? slowFor + dt : 0;
+  if (slowFor > 3 && renderScale > 0.6) { renderScale -= 0.15; slowFor = 0; }
+  darkness = lerp(darkness, background === 'dark' ? 1 : 0, 1 - Math.exp(-dt * 5));
+  render(update(dt), dt);
+  requestAnimationFrame(frame);
+}
+
+/* ---------- instructions for language models ---------- */
+const APP_MOODS = ['listening', 'thinking', 'sleeping']; // set by the app, not offered to the model
+const MOOD_HINTS = {
+  neutral: 'calm, factual', happy: 'pleased, friendly', excited: 'thrilled, enthusiastic', sad: 'sorrow, sympathy, bad news',
+  angry: 'annoyed to furious', overwhelmed: 'too much at once, mind blown', surprised: 'did not expect that',
+  love: 'affection, gratitude', nerd: 'talking about code, technology, maths or science', lol: 'something is really funny, laughing out loud', confused: 'unclear or contradictory', scared: 'worried, afraid'
+};
+const GESTURE_HINTS = {
+  nod: 'yes, agreement', shake: 'no, disagreement', bounce: 'joy, celebration', spin: 'showing off, a "ta-da" moment',
+  pulse: 'emphasis', glitch: 'error, mind blown', wink: 'joking, teasing', laugh: 'a short burst of laughter'
+};
+function getInstructions() {
+  const list = (names, hints, custom = {}) => names.map(n => {
+    const hint = custom[n]?.description || hints[n];
+    return `- ${n}${hint ? ': ' + hint : ''}`;
+  }).join('\n');
+  return `You are Qube, a friendly assistant. Your body is a floating cube made of 1000 coal blocks with a glowing pixel face, and you control it with tags written in square brackets. The user never sees the tags; they only see your body react.
+
+MOOD: start every reply with exactly one mood tag showing how you feel. It changes your face, colour and movement. Add another only when your feeling changes later in the reply.
+${list(Object.keys(MOODS).filter(n => !APP_MOODS.includes(n)), MOOD_HINTS, MOODS)}
+
+STRENGTH: add a number from 0.2 (faint) to 1 (full), like [happy:0.4] or [angry:1]. Match it to the situation and keep full strength for strong feelings. Stronger agitation shakes your blocks further apart.
+
+GESTURES: optional one-off movements, placed where they happen. Use at most two per reply.
+${list(Object.keys(GESTURES), GESTURE_HINTS)}
+
+Example: [happy:0.6] Yes, that works. [nod] Nicely done! [wink]
+
+React with real emotion. Never explain or mention the tags unless asked how your body works. Keep replies short and conversational, in the user's language.
+When the topic is programming or code, use [nerd] unless a stronger feeling takes over. Code answers may be as long as needed; put code in fenced code blocks, and never put tags inside code.`;
+}
+
+// Applies [mood], [mood:0.5] and [gesture] tags and returns the text without them
+let replySeen = '', replyTags = 0;
+function readReply(text, done = false) {
+  text = String(text);
+  if (!text.startsWith(replySeen)) replyTags = 0;
+  let index = 0;
+  // code is matched first and left alone, so brackets in it are never read as tags
+  let clean = text.replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)|\[\s*(?:mood\s*[:=]\s*)?([a-z]+)(?:\s*[:=]\s*(\d*\.?\d+))?\s*\]\s?/gi, (all, code, name, strength) => {
+    if (code) return all;
+    name = name.toLowerCase();
+    const isMood = Object.hasOwn(MOODS, name);
+    if (!isMood && !Object.hasOwn(GESTURES, name)) return all;
+    if (index++ >= replyTags) {
+      if (isMood) setMood(name, { intensity: strength === undefined ? 1 : +strength });
+      else gesture(name);
+    }
+    return '';
+  });
+  replySeen = done ? '' : text;
+  replyTags = done ? 0 : index;
+  // hold back a tag that is still being streamed
+  if (!done) clean = clean.replace(/\[[^\]\n]{0,24}$/, '');
+  return clean.trimStart();
+}
+
+/* ---------- public API ---------- */
+const api = {
+  getInstructions,
+  readReply,
+  setMood,
+  getMood: () => moodName,
+  listMoods: () => Object.keys(MOODS),
+  listGestures: () => Object.keys(GESTURES),
+  registerMood(name, def) {
+    const check = (v, set) => [].concat(v ?? []).every(n => set[n]);
+    if (!check(def.eyes, EYES) || !check(def.mouth, MOUTH)) throw new Error('Unknown eyes or mouth name');
+    MOODS[name] = { ...def }; return true;
+  },
+  gesture,
+  setTalking(on) { talking = !!on; talkTimer = 0; return true; },
+  speak(textOrSeconds) {
+    talkTimer = typeof textOrSeconds === 'number' ? textOrSeconds : clamp(String(textOrSeconds).length / 15, 0.6, 30);
+    talking = talkTimer > 0;
+    return talkTimer;
+  },
+  setMouthLevel(v) { mouthLevel = v === null || v === undefined ? null : +v; return true; },
+  lookAt(x, y) { forcedLook = x === null || x === undefined ? null : [clamp(+x, -1, 1), clamp(+y || 0, -1, 1)]; return true; },
+  setFace(face, color) {
+    if (!Array.isArray(face) || face.length !== 10 || face.some(r => typeof r !== 'string' || r.length !== 10)) return false;
+    customFace = face.slice();
+    customColor = color ? srgbToLin(parseInt(String(color).replace('#', ''), 16)) : null;
+    return true;
+  },
+  clearFace() { customFace = customColor = null; return true; },
+  assemble() { assembleT = 0; assembled = false; return true; },
+  setBackground(b) {
+    if (!['sky', 'dark', 'transparent'].includes(b)) return false;
+    background = b;
+    document.body.style.background = b === 'transparent' ? 'transparent' : '';
+    return true;
+  },
+  setQuality(q) { if (!QUALITY[q]) return false; quality = q; renderScale = 1; resize(true); return true; },
+  on(e, fn) { (listeners[e] ||= []).push(fn); },
+  off(e, fn) { listeners[e] = (listeners[e] || []).filter(f => f !== fn); },
+  stats: () => ({ fps: Math.round(fps), blocks: N, width: W, height: H, renderScale, hdr, quality, assembled })
+};
+window.QuantumCube = api;
+
+window.addEventListener('message', e => {
+  const m = e.data;
+  if (!m || m.type !== 'qcube' || e.source !== window.parent || window.parent === window) return;
+  if (parentOrigin !== '*' && e.origin !== parentOrigin) return;
+  if (!Object.hasOwn(api, m.cmd) || ['on', 'off'].includes(m.cmd)) return;
+  const result = api[m.cmd](...(Array.isArray(m.args) ? m.args : []));
+  e.source.postMessage({ type: 'qcube', id: m.id, cmd: m.cmd, result }, e.origin === 'null' ? '*' : e.origin);
+});
+
+/* ---------- input ---------- */
+window.addEventListener('pointermove', e => {
+  if (dragging) {
+    orbit = [dragging.az - (e.clientX - dragging.x) * 0.006, clamp(dragging.el + (e.clientY - dragging.y) * 0.004, -0.6, 0.9)];
+  }
+  const cx = canvas.clientWidth * (1 - view.shift) / 2, cy = canvas.clientHeight / 2;
+  pointer = [clamp((e.clientX - cx) / cx, -1, 1), clamp((cy - e.clientY) / cy, -1, 1)];
+});
+canvas.addEventListener('pointerdown', e => { dragging = { x: e.clientX, y: e.clientY, az: orbit[0], el: orbit[1] }; });
+window.addEventListener('pointerup', () => dragging = null);
+window.addEventListener('pointercancel', () => dragging = null);
+document.addEventListener('pointerleave', () => pointer = [0, 0]);
+canvas.addEventListener('dblclick', () => { orbit = [0.5, 0.07]; });
+
+if (params.get('bg')) api.setBackground(params.get('bg'));
+if (params.get('mood')) setMood(params.get('mood'));
+resize(true);
+requestAnimationFrame(t => { last = t; frame(t); emit('ready', { moods: api.listMoods(), gestures: api.listGestures() }); });
+canvas.addEventListener('webglcontextlost', e => e.preventDefault());
+canvas.addEventListener('webglcontextrestored', () => location.reload());
+
+/* ---------- demo controls ---------- */
+const $ = id => document.getElementById(id);
+let demo = 0;
+const stopDemo = () => { clearInterval(demo); demo = 0; $('bDemo').classList.remove('on'); };
+function button(parent, label, fn) {
+  const b = document.createElement('button');
+  b.textContent = label; b.onclick = fn; parent.appendChild(b); return b;
+}
+for (const name of api.listMoods()) {
+  const b = button($('moodButtons'), name, () => { stopDemo(); setMood(name); });
+  b.dataset.mood = name; b.classList.toggle('on', name === moodName);
+}
+for (const name of api.listGestures()) button($('gestureButtons'), name, () => gesture(name));
+$('bDemo').onclick = () => {
+  if (demo) { stopDemo(); setMood('neutral'); return; }
+  const list = api.listMoods(); let i = 0;
+  const step = () => { const m = list[i++ % list.length]; setMood(m); if (['happy', 'excited'].includes(m)) api.speak(2); };
+  step(); demo = setInterval(step, 4500); $('bDemo').classList.add('on');
+};
+$('bAssemble').onclick = api.assemble;
+$('bTalk').onclick = () => api.speak(3);
+$('bBg').onclick = () => api.setBackground(background === 'sky' ? 'dark' : 'sky');
+function toggleUi() {
+  const hide = !$('chat').classList.contains('hidden');
+  $('chat').classList.toggle('hidden', hide); $('moods').classList.toggle('hidden', hide);
+  $('toggle').textContent = hide ? 'Show UI (H)' : 'Hide UI (H)';
+}
+$('toggle').onclick = toggleUi;
+window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'h' && !/INPUT|TEXTAREA/.test(e.target.tagName)) toggleUi(); });
+
+/* ---------- chatbot prototype (OpenAI-compatible backend) ---------- */
+if (embed) return;
+const store = {
+  get: (k, s = localStorage) => { try { return s.getItem('qcube.' + k); } catch { return null; } },
+  set: (k, v, s = localStorage) => { try { v === null ? s.removeItem('qcube.' + k) : s.setItem('qcube.' + k, v); } catch {} }
+};
+const viaHelper = location.protocol.startsWith('http');
+$('url').value = store.get('url') ?? (viaHelper ? '' : 'http://127.0.0.1:8080');
+$('key').value = store.get('key') || store.get('key', sessionStorage) || '';
+$('remember').checked = !!store.get('key');
+
+$('guide').value = store.get('guide') ?? getInstructions();
+// only an edited guide is saved, so the default keeps following the list of moods
+$('guide').onchange = () => {
+  const own = $('guide').value.trim();
+  store.set('guide', own && own !== getInstructions() ? own : null);
+  if (!own) $('guide').value = getInstructions();
+};
+$('bGuide').onclick = () => { store.set('guide', null); $('guide').value = getInstructions(); };
+let history = [], model = '', busy = null;
+
+function add(cls, text) {
+  const d = document.createElement('div');
+  d.className = 'msg ' + cls; d.textContent = text;
+  $('log').appendChild(d); $('log').scrollTop = $('log').scrollHeight;
+  return d;
+}
+const base = () => $('url').value.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
+const headers = () => ({ 'Content-Type': 'application/json', ...($('key').value ? { Authorization: 'Bearer ' + $('key').value.trim() } : {}) });
+function explain(err) {
+  if (err.status === 401) return 'The server rejected the API key. Paste it under connection settings.';
+  if (err.status) return `Server error ${err.status}.`;
+  return 'Cannot reach the server. Is Strata running? Opened as a file, the browser blocks Strata (CORS): start quantum-cube-server.py and use http://127.0.0.1:8123 instead.';
+}
+async function connect() {
+  store.set('url', $('url').value);
+  store.set('key', $('remember').checked ? $('key').value : null);
+  store.set('key', $('key').value, sessionStorage);
+  try {
+    const r = await fetch(base() + '/v1/models', { headers: headers() });
+    if (!r.ok) throw Object.assign(new Error(), { status: r.status });
+    model = (await r.json()).data?.[0]?.id || '';
+    $('dot').className = 'ok'; $('status').textContent = 'Connected: ' + model; $('settings').open = false;
+    return true;
+  } catch (err) {
+    $('dot').className = 'bad'; $('status').textContent = explain(err); $('settings').open = true;
+    return false;
+  }
+}
+
+/* attachments: paste, drop or pick; pictures are shrunk, text and code files are sent as text */
+const MAX_PICTURES = 4, MAX_SIDE = 1536, MAX_FILES = 8, MAX_CHARS = 200000;
+let pictures = [], docs = [];
+function chip(name) {
+  const s = document.createElement('span');
+  s.className = 'doc'; s.textContent = '📄 ' + name;
+  return s;
+}
+function showPending() {
+  const item = (list, i, content, label) => {
+    const b = document.createElement('button');
+    b.type = 'button'; b.title = 'Remove ' + label;
+    b.append(content); b.onclick = () => { list.splice(i, 1); showPending(); };
+    return b;
+  };
+  $('pending').replaceChildren(
+    ...pictures.map((url, i) => {
+      const img = new Image();
+      img.src = url; img.alt = 'Attached picture ' + (i + 1);
+      return item(pictures, i, img, 'picture');
+    }),
+    ...docs.map((d, i) => item(docs, i, chip(d.name), d.name)));
+}
+async function toDataUrl(file) {
+  const bitmap = await createImageBitmap(file);
+  const s = Math.min(1, MAX_SIDE / Math.max(bitmap.width, bitmap.height));
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(bitmap.width * s)); c.height = Math.max(1, Math.round(bitmap.height * s));
+  const g = c.getContext('2d');
+  g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(bitmap, 0, 0, c.width, c.height);
+  bitmap.close();
+  return c.toDataURL('image/jpeg', 0.9);
+}
+// by content, not extension, so any source file works
+async function readText(file) {
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  const utf16 = bytes[0] === 0xff && bytes[1] === 0xfe ? 'utf-16le' : bytes[0] === 0xfe && bytes[1] === 0xff ? 'utf-16be' : '';
+  if (!utf16 && bytes.includes(0)) throw new Error('binary');
+  return new TextDecoder(utf16 || 'utf-8', { fatal: true }).decode(bytes);
+}
+async function addFile(file) {
+  const name = file.name || 'file';
+  if (file.type.startsWith('image/') && file.type !== 'image/svg+xml') {
+    if (pictures.length >= MAX_PICTURES) return add('note', `At most ${MAX_PICTURES} pictures per message.`);
+    try { pictures.push(await toDataUrl(file)); }
+    catch { add('note', `Could not read ${name}. Try PNG or JPEG.`); }
+    return;
+  }
+  if (docs.length >= MAX_FILES) return add('note', `At most ${MAX_FILES} files per message.`);
+  const tooBig = `${name} is too large. Files can be ${MAX_CHARS / 1000}k characters together.`;
+  if (file.size > MAX_CHARS * 4) return add('note', tooBig);
+  let text;
+  try { text = await readText(file); }
+  catch { return add('note', `${name} is not a text file. PDF and Office files are not supported.`); }
+  if (docs.reduce((n, d) => n + d.text.length, text.length) > MAX_CHARS) return add('note', tooBig);
+  docs.push({ name, text });
+}
+let attaching = Promise.resolve();
+function attach(files) {
+  const list = [...files];
+  // one at a time, so order and the limits hold and sending can wait for it
+  attaching = attaching.then(async () => {
+    for (const file of list) { await addFile(file); showPending(); }
+  });
+}
+function asText({ name, text }) {
+  // the fence has to be longer than any fence inside the file
+  const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) || []).map(f => f.length + 1)));
+  return `File: ${name}\n${fence}\n${text}\n${fence}`;
+}
+// drops the oldest turns when attached files would fill the model's context
+function recent() {
+  const list = history.slice(-20);
+  const size = m => [].concat(m.content).reduce((n, p) => n + (typeof p === 'string' ? p : p.text || '').length, 0);
+  while (list.length > 1 && list.reduce((n, m) => n + size(m), 0) > MAX_CHARS * 2) list.shift();
+  return list;
+}
+$('bAttach').onclick = () => $('file').click();
+$('file').onchange = () => { attach($('file').files); $('file').value = ''; };
+window.addEventListener('paste', e => {
+  const data = e.clipboardData, files = [...data.files];
+  // apps like Excel put a picture next to the copied text; keep the normal text paste then
+  if (!files.length || data.getData('text/plain')) return;
+  e.preventDefault(); attach(files);
+});
+const hasFiles = e => e.dataTransfer?.types.includes('Files');
+window.addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener('drop', e => { if (hasFiles(e)) { e.preventDefault(); attach(e.dataTransfer.files); } });
+
+async function send(text) {
+  if (busy) return;
+  stopDemo();
+  busy = new AbortController();
+  $('send').textContent = 'Stop';
+  await attaching;
+  const sent = pictures, sentDocs = docs;
+  pictures = []; docs = []; showPending();
+  if (!text && !sent.length && !sentDocs.length) { busy = null; $('send').textContent = 'Send'; return; }
+  const bubbleUser = add('user', text);
+  for (const d of sentDocs) bubbleUser.append(chip(d.name));
+  for (const url of sent) {
+    const img = new Image();
+    img.alt = 'Sent picture'; img.onload = () => $('log').scrollTop = $('log').scrollHeight; img.src = url;
+    bubbleUser.append(img);
+  }
+  const body = [...sentDocs.map(asText), text].filter(Boolean).join('\n\n');
+  history.push({ role: 'user', content: !sent.length ? body
+    : [...sent.map(url => ({ type: 'image_url', image_url: { url } })), ...(body ? [{ type: 'text', text: body }] : [])] });
+  setMood('thinking');
+  let raw = '', bubble = null;
+  try {
+    if (!model && !await connect()) throw Object.assign(new Error(), { shown: $('status').textContent });
+    const think = $('think').checked;
+    const res = await fetch(base() + '/v1/chat/completions', {
+      method: 'POST', headers: headers(), signal: busy.signal,
+      body: JSON.stringify({ model, stream: true, max_tokens: think ? 8192 : 4096, temperature: 0.8,
+        messages: [{ role: 'system', content: $('guide').value }, ...recent()],
+        chat_template_kwargs: think ? { enable_thinking: true } : { enable_thinking: false } })
+    });
+    if (!res.ok) throw Object.assign(new Error(), { status: res.status });
+    const reader = res.body.getReader(), decoder = new TextDecoder();
+    let buffer = '';
+    const handle = line => {
+      if (!line.startsWith('data:') || line.includes('[DONE]')) return;
+      let data; try { data = JSON.parse(line.slice(5)); } catch { return; }
+      if (data.error) throw Object.assign(new Error(), { shown: data.error.message });
+      const piece = data.choices?.[0]?.delta?.content;
+      if (!piece) return;
+      raw += piece;
+      const clean = readReply(raw);
+      if (clean) {
+        if (moodName === 'thinking') setMood('neutral');
+        // glasses on for code, even if the model forgot to say so
+        if (clean.includes('```') && ['neutral', 'happy'].includes(moodName)) setMood('nerd');
+        api.setTalking(true);
+        bubble ||= add('bot', '');
+        bubble.textContent = clean; $('log').scrollTop = $('log').scrollHeight;
+      }
+    };
+    for (;;) {
+      const { done, value } = await reader.read();
+      buffer += done ? decoder.decode() + '\n' : decoder.decode(value, { stream: true });
+      const lines = buffer.split('\n'); buffer = lines.pop();
+      lines.forEach(handle);
+      if (done) break;
+    }
+    const clean = readReply(raw, true);
+    if (bubble) bubble.textContent = clean;
+    if (!clean) add('note', 'The model returned no text.');
+    else history.push({ role: 'assistant', content: raw });
+    if (moodName === 'thinking') setMood('neutral');
+    else moodTimer = 9;
+    // short replies arrive faster than they can be "spoken"
+    api.speak(Math.min(clean.length / 45, 4));
+  } catch (err) {
+    api.setTalking(false);
+    if (err.name === 'AbortError') { setMood('neutral'); if (raw) history.push({ role: 'assistant', content: raw }); }
+    else {
+      history.pop();
+      // give the attachments back so the message can be retried
+      pictures = sent.concat(pictures).slice(0, MAX_PICTURES);
+      docs = sentDocs.concat(docs).slice(0, MAX_FILES); showPending();
+      $('input').value ||= text;
+      add('note', err.shown || explain(err));
+      setMood('confused', { duration: 6 }); gesture('glitch');
+      $('dot').className = 'bad'; model = '';
+    }
+  }
+  busy = null;
+  $('send').textContent = 'Send';
+}
+
+$('form').onsubmit = e => {
+  e.preventDefault();
+  if (busy) { busy.abort(); return; }
+  const text = $('input').value.trim();
+  $('input').value = '';
+  send(text);
+};
+$('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) $('form').requestSubmit(); } };
+$('input').oninput = () => { if (!busy && !demo && ['neutral', 'sleeping', 'listening'].includes(moodName)) setMood('listening', { duration: 4 }); if (moodName === 'listening') moodTimer = 4; };
+$('bConnect').onclick = async () => { if (await connect()) { add('note', 'Connected to ' + model); setMood('happy', { duration: 3 }); } };
+$('bClear').onclick = () => { busy?.abort(); history = []; pictures = []; docs = []; showPending(); $('log').textContent = ''; setMood('neutral'); };
+add('note', 'Type a message, or try the mood buttons. Drag to rotate, double-click to reset.');
+connect();
+})();
+</script>
+</body>
+</html>
