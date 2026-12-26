@@ -1604,6 +1604,8 @@ const base = () => $('url').value.trim().replace(/\/+$/, '').replace(/\/v1$/, ''
 const headers = () => ({ 'Content-Type': 'application/json', ...($('key').value ? { Authorization: 'Bearer ' + $('key').value.trim() } : {}) });
 function explain(err) {
   if (err.status === 401) return 'The server rejected the API key. Paste it under connection settings.';
+  if (err.status === 429) return 'The model’s usage limit is reached. Wait a while, or use another model.';
+  if (err.status === 503) return 'The model is too busy right now. Try again in a moment.';
   if (err.status) return `Server error ${err.status}.`;
   return 'Cannot reach the server. Is Strata running? Opened as a file, the browser blocks Strata (CORS): start quantum-cube-server.py and use http://127.0.0.1:8123 instead.';
 }

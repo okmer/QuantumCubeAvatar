@@ -136,6 +136,25 @@ no CORS setting. Use `--backend host:port` for another model server and `--port`
 The mood and gesture buttons are meant for demos and are hidden by default. Press **H** or the button
 at the top left to show them. **Shift+H** hides everything.
 
+### Cloud models
+
+The server can also forward to an OpenAI-compatible cloud API over https. Put your API key in a file
+ending in `.key` (git ignores these), then start a second copy on its own port:
+
+```
+python quantum-cube-server.py --port 8124 --model openai/gpt-oss-120b --key-file groq.key --backend https://api.groq.com/openai/v1
+python quantum-cube-server.py --port 8124 --model gemini-3.5-flash-lite --key-file gemini.key --backend https://generativelanguage.googleapis.com/v1beta/openai
+```
+
+Open <http://127.0.0.1:8124>. The server adds the key, so it never reaches the browser, and it refuses
+to combine a key file with `--lan`.
+
+- Your messages and attachments are sent to the provider.
+- Read the provider's terms first. The [Gemini API](https://ai.google.dev/gemini-api/terms), for
+  example, may not be used in apps that people under 18 are likely to use.
+- Free tiers have tight limits. If the detailed second pass makes sculptures worse or hits a limit,
+  untick **Redo sculptures in more detail**.
+
 ### Other devices on your network
 
 ```
