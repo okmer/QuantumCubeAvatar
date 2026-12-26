@@ -14,6 +14,7 @@ dependencies, with a chat front-end for a local language model.
 - 15 moods and 8 gestures, controlled through a JavaScript API or `postMessage`
 - Chat where the model picks its own mood, strength and gestures
 - Free-form sculpting and movement, designed by the model itself
+- Custom pixel faces and accessories (ears, hats, wings), also designed by the model
 - Pictures, text files and code files as attachments
 
 ![Self-assembly](docs/assembly.jpg)
@@ -60,6 +61,40 @@ off under the connection settings. Results vary: not every shape is recognisable
 
 The same is available from code with `QuantumCube.sculpt()`, `clearSculpture()`, `move()` and
 `stopMoving()`.
+
+## Faces and accessories
+
+Without leaving its cube shape, the model can draw its own 10×10 face and wear things:
+
+```
+[face pink]
+..........
+.##....##.
+####..####
+.##....##.
+..........
+..........
+.#......#.
+..#....#..
+...####...
+..........
+[/face]
+[deco]
+art 4 7
+.x......x.
+xkx....xkx
+xkkx..xkkx
+end
+[/deco]
+```
+
+A face lasts until your next message. Accessories stay until they are replaced, removed with
+`[deco][/deco]`, or the cube is sculpted. From code: `QuantumCube.setFace()`, `clearFace()`,
+`decorate()` and `clearDecorations()`.
+
+| Cat ears and a custom face | A top hat |
+|:---:|:---:|
+| ![Cat ears](docs/deco-ears.jpg) | ![Top hat](docs/deco-hat.jpg) |
 
 ## Quick start
 
@@ -125,7 +160,7 @@ const systemPrompt = QuantumCube.getInstructions();   // teaches the model the a
 const cleanText = QuantumCube.readReply(replySoFar, isFinished);
 ```
 
-The model writes tags such as `[happy:0.6]` or `[wink]`, and `[sculpt]` or `[move]` blocks.
+The model writes tags such as `[happy:0.6]` or `[wink]`, and `[sculpt]`, `[deco]`, `[face]` or `[move]` blocks.
 `readReply` acts on them and removes them from the text, leaving code blocks untouched.
 
 The full API is listed at the top of `quantum-cube.html`.

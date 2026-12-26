@@ -7,6 +7,7 @@
     getMood()  listMoods()  registerMood(name, definition)
     gesture('nod'|'shake'|'bounce'|'spin'|'pulse'|'glitch'|'wink'|'laugh')
     sculpt(commands) / clearSculpture()     build a shape from the blocks (see getInstructions())
+    decorate(commands) / clearDecorations() add ears, hats, wings to the cube
     move(steps) / stopMoving()              timed choreography, e.g. move('step 1 x=5 turn=360')
     setTalking(bool)   speak(text | seconds)   setMouthLevel(0..1 | null)   (lip sync from audio)
     lookAt(x, y) (-1..1; lookAt(null) follows the pointer)
@@ -17,7 +18,7 @@
   Connecting a language model
     getInstructions()         system prompt that teaches the model to use the avatar
     readReply(text, done)     pass the reply so far while streaming (done=true at the end);
-                              applies mood and gesture tags, [sculpt] and [move] blocks, returns the clean text
+                              applies mood and gesture tags and [sculpt], [deco], [face], [move] blocks, returns the clean text
     registerMood(name, {description: 'when to use it', ...}) adds a mood to the instructions
 
   Embedding (iframe):  quantum-cube.html?embed=1&bg=transparent&mood=happy&quality=high
@@ -569,7 +570,7 @@ for (let i = 0; i < 10; i++) for (let j = 0; j < 10; j++) for (let k = 0; k < 10
     r: [rand() * 2 - 1, rand() * 2 - 1, rand() * 2 - 1], axis: dir.map(v => v / len), phase: rand() * 6.283,
     start: dir.map(v => v / len * (20 + rand() * 16)), delay: j * 0.21 + rand() * 0.45,
     lit: 0, color: [0, 0.26, 0.91], glitch: 0,
-    pos: [i - 4.5, j - 4.5, k - 4.5], cell: null, key: -1, vis: 1, glow: 0, paint: null, tint: [0, 0, 0]
+    pos: [i - 4.5, j - 4.5, k - 4.5], cell: null, key: -1, vis: 1, glow: 0, paint: null, tint: [0, 0, 0], deco: null, dkey: -1, dpaint: null
   });
 }
 const cur = { spacing: 1, mis: 0.012, tumble: 0.014, vib: 0.012, speed: 1, energy: 0, sag: 0, swirl: 0, wave: 0, beat: 0, dim: 1, glitch: 0.5,
@@ -618,26 +619,32 @@ const PAINT = { coal: null, red: 0xff2a1f, orange: 0xff7a10, yellow: 0xffd21f, g
   blue: 0x1f6bff, purple: 0x9a3cff, pink: 0xff4fa0, white: 0xf2f4ff, brown: 0x7a3f16 };
 const LETTERS = { x: 'coal', r: 'red', o: 'orange', y: 'yellow', g: 'green', c: 'cyan', b: 'blue', p: 'purple', k: 'pink', w: 'white', n: 'brown' };
 const RGB = Object.fromEntries(Object.entries(PAINT).map(([name, hex]) => [name, hex === null ? null : srgbToLin(hex)]));
-let sculpture = null, sculptMix = 0, sculptTimer = 0, extent = 5;
+let sculpture = null, sculptMix = 0, sculptTimer = 0, extent = 5, zoom = 1;
+// decorations are placed in cube coordinates: the cube is 0..9, anything around it from -6 to 15 is free
+const DECO_MIN = -6, DECO_MAX = 15, DECO_BLOCKS = 450;
+let decoration = null, decoExtent = 5;
 
-function parseSculpture(source) {
-  const cells = new Map();   // x + y*SIZE + z*SIZE*SIZE -> paint name
+function parseSculpture(source, min = 0, max = SIZE - 1, onHead = false) {
+  const span = max - min + 1;
+  const cells = new Map();   // (x-min) + (y-min)*span + (z-min)*span*span -> paint name
   const put = (x, y, z, paint) => {
-    if ([x, y, z].some(v => v < 0 || v >= SIZE)) return;
-    const key = x + y * SIZE + z * SIZE * SIZE;
+    if ([x, y, z].some(v => v < min || v > max)) return;
+    const key = x - min + (y - min) * span + (z - min) * span * span;
     if (paint) cells.set(key, paint); else cells.delete(key);
   };
   const fill = (lo, hi, test, paint) => {
-    const [a, b] = [0, 1].map(end => [0, 1, 2].map(i => clamp(Math.round(end ? Math.max(lo[i], hi[i]) : Math.min(lo[i], hi[i])), 0, SIZE - 1)));
+    const [a, b] = [0, 1].map(end => [0, 1, 2].map(i => clamp(Math.round(end ? Math.max(lo[i], hi[i]) : Math.min(lo[i], hi[i])), min, max)));
     for (let x = a[0]; x <= b[0]; x++) for (let y = a[1]; y <= b[1]; y++) for (let z = a[2]; z <= b[2]; z++) if (test(x, y, z)) put(x, y, z, paint);
   };
   let art = null;
   for (const raw of String(source).split(/[\n;]/)) {
-    const line = raw.trim().toLowerCase();
+    const line = raw.split('//')[0].trim().toLowerCase();
     if (art) {
       if (line !== 'end') { art.rows.push(line.replace(/\s/g, '')); continue; }
-      const left = Math.floor((SIZE - Math.max(0, ...art.rows.map(r => r.length))) / 2);
-      const top = Math.floor((SIZE + art.rows.length) / 2) - 1;
+      const width = Math.max(0, ...art.rows.map(r => r.length));
+      // decoration art stands on top of the head, sculpture art floats in the middle
+      const left = Math.floor(((onHead ? 10 : SIZE) - width) / 2);
+      const top = onHead ? 9 + art.rows.length : Math.floor((SIZE + art.rows.length) / 2) - 1;
       art.rows.forEach((row, r) => [...row].forEach((ch, c) => {
         if (LETTERS[ch]) fill([left + c, top - r, art.z[0]], [left + c, top - r, art.z[1]], () => true, LETTERS[ch]);
       }));
@@ -658,16 +665,57 @@ function parseSculpture(source) {
       const steps = Math.min(60, Math.ceil(Math.max(...[0, 1, 2].map(i => Math.abs(n[i + 3] - n[i])))) || 1);
       for (let s = 0; s <= steps; s++) { const p = [0, 1, 2].map(i => Math.round(lerp(n[i], n[i + 3], s / steps))); put(...p, paint); }
     } else if (shape === 'mirror') {
-      for (const [key, value] of [...cells]) put(SIZE - 1 - key % SIZE, Math.floor(key / SIZE) % SIZE, Math.floor(key / SIZE / SIZE), value);
+      for (const [key, value] of [...cells]) {
+        const [x, y, z] = cellAt(key, min, max);
+        put(min + max - x, y, z, value);
+      }
     } else if (shape === 'art' && n.length >= 1) art = { z: [n[0], n[1] ?? n[0]], rows: [] };
   }
   return cells;
 }
+function cellAt(key, min, max) {
+  const span = max - min + 1;
+  return [key % span + min, Math.floor(key / span) % span + min, Math.floor(key / span / span) + min];
+}
+// the free block nearest to a spot takes it, so blocks travel as little as possible
+function takeNearest(free, spot) {
+  let best = 0, near = Infinity;
+  for (let i = 0; i < free.length; i++) {
+    const p = free[i].pos, d = (p[0] - spot[0]) ** 2 + (p[1] - spot[1]) ** 2 + (p[2] - spot[2]) ** 2;
+    if (d < near) { near = d; best = i; }
+  }
+  const b = free[best];
+  free[best] = free[free.length - 1]; free.pop();
+  return b;
+}
+
+// Adds ears, hats and so on to the cube, using blocks from its hidden inside
+function decorate(source) {
+  const cells = parseSculpture(source, DECO_MIN, DECO_MAX, true);
+  const keys = [...cells.keys()].filter(key => cellAt(key, DECO_MIN, DECO_MAX).some(v => v < 0 || v > 9)).slice(0, DECO_BLOCKS);
+  if (!keys.length) { clearDecorations(); return 0; }
+  clearSculpture();
+  const open = new Set(keys), free = [];
+  for (const b of blocks) {
+    if (decoration && open.has(b.dkey)) open.delete(b.dkey);
+    else { b.dkey = -1; if (b.g.every(v => Math.abs(v) < 4.5)) free.push(b); }
+  }
+  for (const key of open) {
+    const spot = cellAt(key, DECO_MIN, DECO_MAX).map(v => v - 4.5), b = takeNearest(free, spot);
+    b.dkey = key; b.deco = spot;
+  }
+  for (const b of blocks) if (b.dkey >= 0) b.dpaint = RGB[cells.get(b.dkey)];
+  decoExtent = Math.max(...keys.map(key => Math.max(...cellAt(key, DECO_MIN, DECO_MAX).map(v => Math.abs(v - 4.5))))) + 0.5;
+  decoration = cells;
+  return keys.length;
+}
+function clearDecorations() { decoration = null; return true; }
 
 // Sends blocks to the cells of a shape. Blocks that already stand in a wanted cell stay there.
 function sculpt(source) {
   const cells = parseSculpture(source);
   if (!cells.size) return 0;
+  clearDecorations();
   let keys = [...cells.keys()];
   if (keys.length > N) {   // hidden blocks are the first to go
     const hidden = key => [1, -1, SIZE, -SIZE, SIZE * SIZE, -SIZE * SIZE].every(d => cells.has(key + d));
@@ -679,18 +727,11 @@ function sculpt(source) {
     else { b.key = -1; free.push(b); }
   }
   for (const key of open) {
-    const cell = [key % SIZE - 7, Math.floor(key / SIZE) % SIZE - 7, Math.floor(key / SIZE / SIZE) - 7];
-    let best = 0, near = Infinity;
-    for (let i = 0; i < free.length; i++) {
-      const p = free[i].pos, d = (p[0] - cell[0]) ** 2 + (p[1] - cell[1]) ** 2 + (p[2] - cell[2]) ** 2;
-      if (d < near) { near = d; best = i; }
-    }
-    const b = free[best];
+    const cell = cellAt(key, 0, SIZE - 1).map(v => v - 7), b = takeNearest(free, cell);
     b.key = key; b.cell = cell;
-    free[best] = free[free.length - 1]; free.pop();
   }
   for (const b of blocks) if (b.key >= 0) b.paint = RGB[cells.get(b.key)];
-  extent = Math.max(...keys.map(key => Math.max(Math.abs(key % SIZE - 7), Math.abs(Math.floor(key / SIZE) % SIZE - 7), Math.abs(Math.floor(key / SIZE / SIZE) - 7)))) + 0.5;
+  extent = Math.max(...keys.map(key => Math.max(...cellAt(key, 0, SIZE - 1).map(v => Math.abs(v - 7))))) + 0.5;
   sculpture = cells; sculptTimer = HOLD;
   return keys.length;
 }
@@ -826,6 +867,8 @@ function update(dt) {
   spread += pose.apart - 1;
   if (sculpture && (sculptTimer -= dt) <= 0) clearSculpture();
   sculptMix = lerp(sculptMix, sculpture ? 1 : 0, 1 - Math.exp(-dt * 4));
+  // the camera steps back for large shapes and tall hats
+  zoom = lerp(zoom, Math.max(1, sculpture ? extent / 5.4 : decoration ? decoExtent / 5.8 : 1), 1 - Math.exp(-dt * 4));
   const flat = 1 - sculptMix;   // the pixel face only exists on the cube
   const kf = 1 - Math.exp(-dt * 22);
   for (let c = 0; c < 100; c++) lit[c] = lerp(lit[c], wanted[c], kf);
@@ -853,12 +896,13 @@ function update(dt) {
     const outer = Math.max(Math.abs(b.g[0]), Math.abs(b.g[1]), Math.abs(b.g[2])) / 4.5;
     // face blocks stay calmer so that expressions remain readable, sculptures too
     const calm = lerp(b.k === 9 ? 0.5 : 1, 0.35, sculptMix);
-    const shaped = sculpture && b.key >= 0;
-    const goal = shaped ? b.cell : b.g, move = 1 - Math.exp(-dt * (2.5 + b.seed * 4));
+    const shaped = sculpture && b.key >= 0, worn = decoration && b.dkey >= 0;
+    const goal = shaped ? b.cell : worn ? b.deco : b.g, move = 1 - Math.exp(-dt * (2.5 + b.seed * 4));
     for (let a = 0; a < 3; a++) b.pos[a] = lerp(b.pos[a], sculpture && !shaped ? b.g[a] * 0.3 : goal[a], move);
     b.vis = lerp(b.vis, sculpture && !shaped ? 0 : 1, move);
     if (shaped && b.paint) b.tint = b.paint;
-    b.glow = lerp(b.glow, shaped && b.paint ? 1 : 0, move);
+    else if (worn && b.dpaint) b.tint = b.dpaint;
+    b.glow = lerp(b.glow, (shaped && b.paint) || (worn && b.dpaint) ? 1 : 0, move);
     let spacing = cur.spacing + spread + beat + shock * 0.17 * (0.4 + b.seed);
     let assembly = 1, blockSpread = 1;
     if (!assembled) {
@@ -898,9 +942,10 @@ function update(dt) {
     d[o] = p[0]; d[o + 1] = p[1]; d[o + 2] = p[2]; d[o + 3] = scale * b.vis;
     d[o + 4] = b.axis[0] * sn; d[o + 5] = b.axis[1] * sn; d[o + 6] = b.axis[2] * sn; d[o + 7] = Math.cos(angle / 2);
     d[o + 8] = color[0]; d[o + 9] = color[1]; d[o + 10] = color[2]; d[o + 11] = target * cur.dim * boot * flicker * (1 + beat * 4);
-    d[o + 12] = (b.k >= 8 ? spill[cell] * flat : 0) * boot * cur.dim; d[o + 13] = b.seed; d[o + 14] = b.glitch * flat;
+    d[o + 12] = (b.k >= 8 && !worn ? spill[cell] * flat : 0) * boot * cur.dim; d[o + 13] = b.seed; d[o + 14] = b.glitch * flat;
     d[o + 15] = (b.i === 0 || b.i === 9) && templeArm(9 - b.j, b.k) ? armLit * flat * cur.dim * boot * flicker : 0;
-    d[o + 16] = b.g[0]; d[o + 17] = b.g[1]; d[o + 18] = b.g[2]; d[o + 19] = b.glow * cur.dim * boot * flicker;
+    const home = worn ? b.deco : b.g;   // shading treats a borrowed block as the outer block it has become
+    d[o + 16] = home[0]; d[o + 17] = home[1]; d[o + 18] = home[2]; d[o + 19] = b.glow * cur.dim * boot * flicker;
   }
   return extra;
 }
@@ -933,7 +978,7 @@ function render(extra, dt) {
   const fovT = Math.tan(14 * Math.PI / 180);
   const intro = assembled ? 0 : 1 - smooth((assembleT - 2.6) / 2.4);
   const dist = Math.max(40, 9 / (fovT * usable)) / (1 - view.lift) * (1 + intro * 0.42) * (1 + Math.max(0, cur.spacing - 1) * 0.8)
-    * lerp(1, Math.max(1, extent / 5.4), sculptMix);
+    * zoom;
   const az = orbit[0] + Math.sin(clock * 0.21) * 0.05, el = orbit[1] + intro * 0.3 + Math.sin(clock * 0.17) * 0.02;
   const cam = [dist * Math.sin(az) * Math.cos(el), dist * Math.sin(el), dist * Math.cos(az) * Math.cos(el)];
   const proj = perspective(28 * Math.PI / 180, aspect, 1, 300);
@@ -942,7 +987,7 @@ function render(extra, dt) {
   const look = forcedLook || pointer;
   // choreography stays inside whatever room the window leaves around the shape
   // 7.5 and 5 allow for a rolled cube's corners and its front face looking larger
-  const half = lerp(1, Math.max(1, extent / 5.4), sculptMix) * 7.5, depth = pose.z > 0 ? pose.z * 0.6 : pose.z * 1.4;
+  const half = zoom * 7.5, depth = pose.z > 0 ? pose.z * 0.6 : pose.z * 1.4;
   const tall = (dist - depth - 5) * fovT * (1 - view.lift), wide = (dist - depth - 5) * fovT * aspect * (1 - view.shift);
   const stage = [pose.x / 10 * Math.max(0, wide - half * pose.size), pose.y / 10 * Math.max(0, tall - half * pose.size), depth];
   const rad = Math.PI / 180;
@@ -1059,7 +1104,7 @@ ${list(Object.keys(GESTURES), GESTURE_HINTS)}
 Example: [happy:0.6] Yes, that works. [nod] Nicely done! [wink]
 
 SCULPTING: you can rebuild your own body into any shape you like, to show something or to express yourself. Write build commands between [sculpt] and [/sculpt], one per line. Your blocks fly into place as you write, and you turn back into the cube later.
-The space is ${SIZE}x${SIZE}x${SIZE}: x 0 (left) to 14 (right), y 0 (bottom) to 14 (top), z 0 (back) to 14 (front). The middle is 7 7 7. You have 1000 blocks. The viewer looks from the front.
+The space is ${SIZE}x${SIZE}x${SIZE}: x 0 (left) to 14 (right), y 0 (bottom) to 14 (top), z 0 (back) to 14 (front). The middle is 7 7 7. The viewer looks from the front.
 Colours: ${Object.keys(PAINT).join(', ')}. coal is your dark rock, the others glow.
   box x1 y1 z1 x2 y2 z2 colour
   ball x y z radius colour
@@ -1082,6 +1127,43 @@ dot 5 9 10 white
 [/sculpt]
 Sculpt when asked to show, draw, build or become something, or on your own when a shape says it better than words. Not in every reply. Never put a sculpt block in a code block. Say a few words outside it.
 
+FACE: you can draw your own face on the front of your cube, for an expression or picture no mood gives you: a heart, a star, a wink, a question mark. Write exactly 10 rows of 10 characters between [face colour] and [/face]: # is lit, + is dim, . is dark. It stays until the user's next message; an empty one, [face][/face], brings your normal face back sooner.
+Example:
+[face pink]
+..........
+.##....##.
+####..####
+.##....##.
+..........
+..........
+.#......#.
+..#....#..
+...####...
+..........
+[/face]
+Colours: ${Object.keys(PAINT).slice(1).join(', ')}.
+
+DECORATING: you can wear things (ears, a hat, horns, a crown, a halo, wings, a tail) while keeping your cube and face. Write build commands between [deco] and [/deco]. They use the same commands as sculpting, but in your cube's own coordinates: your cube fills x 0 to 9 (left to right), y 0 to 9 (bottom to top), z 0 to 9 (back to front). Only blocks outside the cube appear, anywhere from -6 to 15. So on your head is y 10 and up, beside you is x below 0 or above 9. You can have up to ${DECO_BLOCKS} decoration blocks.
+The easiest way for things on your head is art z1 z2: each row is 10 letters wide (the width of your head), top row first, and the bottom row sits on your head.
+Example, cat ears:
+[deco]
+art 4 7
+.x......x.
+xkx....xkx
+xkkx..xkkx
+end
+[/deco]
+Example, wings:
+[deco]
+line -1 5 4 -5 9 4 cyan
+line -1 4 4 -5 4 4 cyan
+line -1 3 4 -4 1 4 cyan
+mirror
+[/deco]
+You keep wearing it until you send a new [deco] block or sculpt. An empty one, [deco][/deco], takes it off. Each new block replaces what you wore.
+
+You can only control your body by writing these tags and blocks. Never write function calls or code to do it.
+
 MOVING: you can also choreograph your own movements in the space around you, with your cube or with a sculpted shape. Write timed steps between [move] and [/move]. Each line is: step seconds name=value ...
   x=-10..10 (left, right)   y=-10..10 (down, up)   z=-10..10 (away, towards the viewer)
   turn=degrees (spin, positive shows your right side later)   tilt=degrees (positive leans forward)   roll=degrees (positive tips to your left)
@@ -1100,23 +1182,40 @@ React with real emotion. Never explain or mention the tags unless asked how your
 When the topic is programming or code, use [nerd] unless a stronger feeling takes over. Code answers may be as long as needed; put code in fenced code blocks, and never put tags inside code.`;
 }
 
-// Applies [mood], [mood:0.5], [gesture] tags, [sculpt] and [move] blocks, and returns the text without them
-let replySeen = '', replyTags = 0, replyShape = '', replyDanced = false;
+// Applies [mood], [mood:0.5], [gesture] tags and [sculpt], [deco], [face] and [move] blocks, and returns the text without them
+let replySeen = '', replyTags = 0, replyShape = '', replyDanced = false, replyBlocks = 0;
+// ten rows of ten, however tidy the model was
+function faceBlock(body, colour = '') {
+  const rows = body.split('\n').map(r => r.replace(/[\s|]/g, '')).filter(r => r && r.toLowerCase() !== 'end').slice(0, 10);
+  if (!rows.length) { api.clearFace(); return; }
+  if (rows.length < 3) return;
+  const width = Math.min(10, Math.max(...rows.map(r => r.length))), pad = ' '.repeat(Math.floor((10 - width) / 2));
+  const face = rows.map(r => (pad + r.slice(0, 10)).padEnd(10, '.').replace(/[^+]/g, c => '. -_0'.includes(c) ? '.' : '#'));
+  while (face.length < 10) face.length % 2 ? face.push('..........') : face.unshift('..........');
+  const name = colour.toLowerCase(), hex = PAINT[name] ?? (/^#?[0-9a-f]{6}$/.test(name) ? parseInt(name.replace('#', ''), 16) : null);
+  api.setFace(face, hex === null ? null : hex.toString(16).padStart(6, '0'));
+}
 function readReply(text, done = false) {
-  text = String(text).replace(/```[a-z]*\s*(?=\[(?:sculpt|move)\])/gi, '').replace(/(\[\/(?:sculpt|move)\])\s*```/gi, '$1');
-  if (!text.startsWith(replySeen)) { replyTags = 0; replyShape = ''; replyDanced = false; }
-  let index = 0, moves = '';
+  text = String(text).replace(/```[a-z]*\s*(?=\[(?:sculpt|move|deco|face)\b)/gi, '').replace(/(\[\/(?:sculpt|move|deco|face)\])\s*```/gi, '$1');
+  if (!text.startsWith(replySeen)) { replyTags = 0; replyShape = ''; replyDanced = false; replyBlocks = 0; }
+  let index = 0, moves = '', blockIndex = 0;
   // code is matched first and left alone, so brackets in it are never read as tags
-  let clean = text.replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)|\[(sculpt|move)\]([\s\S]*?)(\[\/\2\]\s*|$)|\[\s*(?:mood\s*[:=]\s*)?([a-z]+)(?:\s*[:=]\s*(\d*\.?\d+))?\s*\](?!\()\s?/gi, (all, code, kind, body, closed, name, strength, at) => {
+  let clean = text.replace(/(```[\s\S]*?(?:```|$)|`[^`\n]*`)|\[(sculpt|move|deco|face)(?:[ :=]+([#\w]+))?\]([\s\S]*?)(\[\/\2\]\s*|$)|\[\s*(?:mood\s*[:=]\s*)?([a-z]+)(?:\s*[:=]\s*(\d*\.?\d+))?\s*\](?!\()\s?/gi, (all, code, kind, option, body, closed, name, strength, at) => {
     if (code) return all;
-    if (kind?.toLowerCase() === 'sculpt') {
+    kind = kind?.toLowerCase();
+    if (kind === 'sculpt') {
       // build line by line while the block is still being written
       const ready = closed || done ? body : body.slice(0, body.lastIndexOf('\n') + 1);
       if (ready !== replyShape) { replyShape = ready; sculpt(ready); }
       return '';
     }
-    if (kind) {   // the dance starts once it is complete
-      if (closed || done) moves += body + '\n';
+    if (kind) {   // moves, faces and decorations take effect once complete
+      if (!closed && !done) return '';
+      if (kind === 'move') moves += body + '\n';
+      else if (blockIndex++ >= replyBlocks) {
+        replyBlocks = blockIndex;
+        if (kind === 'face') faceBlock(body, option); else decorate(body);
+      }
       return '';
     }
     name = name.toLowerCase();
@@ -1133,7 +1232,7 @@ function readReply(text, done = false) {
   if (moves && !replyDanced) { replyDanced = true; move(moves); }
   replySeen = done ? '' : text;
   replyTags = done ? 0 : index;
-  if (done) { replyShape = ''; replyDanced = false; }
+  if (done) { replyShape = ''; replyDanced = false; replyBlocks = 0; }
   // hold back a tag that is still being streamed
   if (!done) clean = clean.replace(/\[[^\]\n]{0,24}\]?$/, '');
   return clean.trimStart();
@@ -1155,6 +1254,8 @@ const api = {
   gesture,
   sculpt,
   clearSculpture,
+  decorate,
+  clearDecorations,
   move,
   stopMoving,
   setTalking(on) { talking = !!on; talkTimer = 0; return true; },
@@ -1450,7 +1551,7 @@ async function send(text) {
   const body = [...sentDocs.map(asText), text].filter(Boolean).join('\n\n');
   history.push({ role: 'user', content: !sent.length ? body
     : [...sent.map(url => ({ type: 'image_url', image_url: { url } })), ...(body ? [{ type: 'text', text: body }] : [])] });
-  clearSculpture(); stopMoving();
+  clearSculpture(); stopMoving(); api.clearFace();
   setMood('thinking');
   let raw = '', bubble = null;
   try {
@@ -1495,7 +1596,7 @@ async function send(text) {
     else moodTimer = 9;
     // short replies arrive faster than they can be "spoken"
     api.speak(Math.min(clean.length / 45, 4));
-    if (!clean && !/\[(sculpt|move)\]/i.test(raw)) add('note', 'The model returned no text.');
+    if (!clean && !/\[(sculpt|move|deco|face)\b/i.test(raw)) add('note', 'The model returned no text.');
     else {
       const reply = { role: 'assistant', content: raw };
       // history still ends with the request, so the second pass designs it afresh
@@ -1533,7 +1634,7 @@ $('form').onsubmit = e => {
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) $('form').requestSubmit(); } };
 $('input').oninput = () => { if (!busy && !demo && ['neutral', 'sleeping', 'listening'].includes(moodName)) setMood('listening', { duration: 4 }); if (moodName === 'listening') moodTimer = 4; };
 $('bConnect').onclick = async () => { if (await connect()) { add('note', 'Connected to ' + model); setMood('happy', { duration: 3 }); } };
-$('bClear').onclick = () => { busy?.abort(); history = []; forgot = false; pictures = []; docs = []; showPending(); $('log').textContent = ''; setMood('neutral'); };
+$('bClear').onclick = () => { busy?.abort(); history = []; forgot = false; pictures = []; docs = []; showPending(); $('log').textContent = ''; clearDecorations(); api.clearFace(); setMood('neutral'); };
 add('note', 'Type a message. Drag to rotate, double-click to reset.');
 connect();
 })();
