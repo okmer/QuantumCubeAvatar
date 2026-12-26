@@ -16,6 +16,7 @@ dependencies, with a chat front-end for a local language model.
 - Free-form sculpting and movement, designed by the model itself
 - Custom pixel faces and accessories (ears, hats, wings), also designed by the model
 - Pictures, text files and code files as attachments
+- A scripted [demo show](#demo-show) that needs no model
 
 ![Self-assembly](docs/assembly.jpg)
 
@@ -101,6 +102,10 @@ A face lasts until your next message. Accessories stay until they are replaced, 
 A two-minute scripted performance of what the avatar can do: moods, custom faces, dress-up, painted
 3D scenes, animation and choreography. It needs no model or server. It was written by GitHub
 Copilot, not by the local model, to show what a capable artist can do with the same tags.
+
+| A sunset with depth | A flapping butterfly | A swimming clownfish |
+|:---:|:---:|:---:|
+| ![Sunset](docs/demo-sunset.jpg) | ![Butterfly](docs/demo-butterfly.jpg) | ![Clownfish](docs/demo-fish.jpg) |
 
 Open `quantum-cube.html?demo=1`, or press **D** in the page (on a phone: **Show controls**, then
 **Demo show**). Use `?demo=loop` to repeat it, for example on a display, and add `&embed=1` to hide
