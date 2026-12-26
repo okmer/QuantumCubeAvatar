@@ -61,6 +61,7 @@
   details { padding: 6px 12px; border-bottom: 1px solid var(--line); max-height: 62%; overflow-y: auto; flex-shrink: 0; }
   summary { cursor: pointer; color: #9fb0c8; }
   label { display: block; margin: 6px 0 2px; color: #9fb0c8; }
+  select { width: 100%; background: #111a27; color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 6px; font: inherit; }
   input[type=text], input[type=password], textarea { width: 100%; background: rgba(0,0,0,.35); color: inherit; border: 1px solid var(--line); border-radius: 8px; padding: 7px 9px; font: inherit; }
   textarea { resize: none; }
   form { display: flex; gap: 8px; padding: 10px; border-top: 1px solid var(--line); }
@@ -103,8 +104,11 @@
   <header><span id="dot"></span><b>Qube chat</b><button id="bClear">Clear</button></header>
   <details id="settings">
     <summary id="status">Connection settings</summary>
-    <label for="url">Server URL (empty = same origin as this page)</label><input id="url" type="text" spellcheck="false">
-    <label for="key">API key (<code>strata launch --show-key</code>)</label><input id="key" type="password" autocomplete="off">
+    <label for="service">Model service</label><select id="service"><option value="local">Local server</option></select>
+    <div id="localFields"><label for="url">Server URL (empty = same origin as this page)</label><input id="url" type="text" spellcheck="false"></div>
+    <div id="cloudFields" hidden><label for="model">Model</label><input id="model" type="text" spellcheck="false">
+      <label>Messages and attachments are sent to this company. Check its age and usage terms.</label></div>
+    <label for="key" id="keyLabel"></label><input id="key" type="password" autocomplete="off">
     <label><input id="remember" type="checkbox"> Remember key in this browser</label>
     <label><input id="think" type="checkbox"> Let the model think first (slower)</label>
     <label><input id="refine" type="checkbox" checked> Redo sculptures in more detail (about a minute extra)</label>
@@ -1581,8 +1585,42 @@ const store = {
 };
 const viaHelper = location.protocol.startsWith('http');
 $('url').value = store.get('url') ?? (viaHelper ? '' : 'http://127.0.0.1:8080');
-$('key').value = store.get('key') || store.get('key', sessionStorage) || '';
-$('remember').checked = !!store.get('key');
+// cloud providers accept requests straight from a browser, so they need no helper server
+const bigger = (request, think) => { request.max_tokens = think ? 32768 : 16384; };   // hidden thinking counts towards the limit
+const CLOUD = {
+  openai: { name: 'OpenAI', api: 'https://api.openai.com/v1', model: 'gpt-6.1-terra',
+    tune: (request, think) => { bigger(request, think); request.max_completion_tokens = request.max_tokens; delete request.max_tokens; delete request.temperature; } },
+  claude: { name: 'Claude', company: 'Anthropic', api: 'https://api.anthropic.com/v1', model: 'claude-sonnet-5-6',
+    // its model list is not part of the OpenAI-compatible layer and takes the key differently
+    headers: (path, key) => ({ 'anthropic-dangerous-direct-browser-access': 'true',
+      ...(path === '/models' ? { 'x-api-key': key, 'anthropic-version': '2023-06-01' } : { Authorization: 'Bearer ' + key }) }),
+    tune: request => { delete request.temperature; } },
+  gemini: { name: 'Gemini', company: 'Google', api: 'https://generativelanguage.googleapis.com/v1beta/openai', model: 'gemini-3.5-flash-lite',
+    tune: (request, think) => { bigger(request, think); request.reasoning_effort = think ? 'high' : 'low'; } },
+  groq: { name: 'Groq', api: 'https://api.groq.com/openai/v1', model: 'openai/gpt-oss-120b' },
+  mistral: { name: 'Mistral', api: 'https://api.mistral.ai/v1', model: 'mistral-large-latest' },
+  openrouter: { name: 'OpenRouter', api: 'https://openrouter.ai/api/v1', model: 'openrouter/auto' },
+  deepseek: { name: 'DeepSeek', api: 'https://api.deepseek.com/v1', model: 'deepseek-flash', tune: bigger },
+  xai: { name: 'xAI', api: 'https://api.x.ai/v1', model: 'grok-4.7' },
+  together: { name: 'Together AI', api: 'https://api.together.xyz/v1', model: 'openai/gpt-oss-120b' }
+};
+for (const [id, cloud] of Object.entries(CLOUD))
+  $('service').add(new Option(`${cloud.company ? `${cloud.company} ${cloud.name}` : cloud.name} (cloud)`, id));
+// chosen per tab: a new one always starts on the local server
+let service = store.get('service', sessionStorage);
+if (!Object.hasOwn(CLOUD, service)) service = 'local';
+// every service has its own key, so one is never sent to another
+const keyName = () => service === 'local' ? 'key' : 'key.' + service;
+function showService() {
+  const cloud = CLOUD[service];
+  $('service').value = service;
+  $('localFields').hidden = !!cloud; $('cloudFields').hidden = !cloud;
+  $('model').value = cloud ? store.get('model.' + service) || cloud.model : '';
+  $('keyLabel').innerHTML = cloud ? cloud.name + ' API key' : 'API key (<code>strata launch --show-key</code>)';
+  $('key').value = store.get(keyName()) || store.get(keyName(), sessionStorage) || '';
+  $('remember').checked = !!store.get(keyName());
+}
+showService();
 
 $('guide').value = store.get('guide') ?? getInstructions();
 // only an edited guide is saved, so the default keeps following the list of moods
@@ -1601,8 +1639,22 @@ function add(cls, text) {
   return d;
 }
 const base = () => $('url').value.trim().replace(/\/+$/, '').replace(/\/v1$/, '');
-const headers = () => ({ 'Content-Type': 'application/json', ...($('key').value ? { Authorization: 'Bearer ' + $('key').value.trim() } : {}) });
+const endpoint = path => (CLOUD[service]?.api ?? base() + '/v1') + path;
+const headers = path => {
+  const key = $('key').value.trim();
+  return { 'Content-Type': 'application/json', ...(key ? CLOUD[service]?.headers?.(path, key) ?? { Authorization: 'Bearer ' + key } : {}) };
+};
+// cloud APIs reject the local server's thinking switch
+function adapt({ chat_template_kwargs, ...request }) {
+  const cloud = CLOUD[service];
+  if (!cloud) return { ...request, chat_template_kwargs };
+  cloud.tune?.(request, chat_template_kwargs.enable_thinking);
+  return request;
+}
 function explain(err) {
+  const cloud = CLOUD[service];
+  if (cloud && [400, 403, 404].includes(err.status)) return `${cloud.name} rejected the request. Check the API key and the model name.`;
+  if (cloud && !err.status) return `Cannot reach ${cloud.name}. Check your internet connection.`;
   if (err.status === 401) return 'The server rejected the API key. Paste it under connection settings.';
   if (err.status === 429) return 'The model’s usage limit is reached. Wait a while, or use another model.';
   if (err.status === 503) return 'The model is too busy right now. Try again in a moment.';
@@ -1611,12 +1663,20 @@ function explain(err) {
 }
 async function connect() {
   store.set('url', $('url').value);
-  store.set('key', $('remember').checked ? $('key').value : null);
-  store.set('key', $('key').value, sessionStorage);
+  store.set(keyName(), $('remember').checked ? $('key').value : null);
+  store.set(keyName(), $('key').value, sessionStorage);
+  const cloud = CLOUD[service];
+  if (cloud) {
+    store.set('model.' + service, $('model').value.trim() || null);
+    if (!$('key').value.trim()) {
+      $('dot').className = 'bad'; $('status').textContent = `Paste your ${cloud.name} API key.`; $('settings').open = true;
+      return false;
+    }
+  }
   try {
-    const r = await fetch(base() + '/v1/models', { headers: headers() });
+    const r = await fetch(endpoint('/models'), { headers: headers('/models') });
     if (!r.ok) throw Object.assign(new Error(), { status: r.status });
-    model = (await r.json()).data?.[0]?.id || '';
+    model = cloud ? $('model').value.trim() || cloud.model : (await r.json()).data?.[0]?.id || '';
     $('dot').className = 'ok'; $('status').textContent = 'Connected: ' + model; $('settings').open = false;
     return true;
   } catch (err) {
@@ -1741,10 +1801,10 @@ end
 async function refineSculpture(raw) {
   const note = add('note', 'Qube is working on a more detailed sculpture… press Stop to keep this one.');
   try {
-    const res = await fetch(base() + '/v1/chat/completions', {
+    const res = await fetch(endpoint('/chat/completions'), {
       method: 'POST', headers: headers(), signal: busy.signal,
-      body: JSON.stringify({ model, max_tokens: 8192, temperature: 0.7, chat_template_kwargs: { enable_thinking: true },
-        messages: [{ role: 'system', content: $('guide').value + REFINE }, ...recent()] })
+      body: JSON.stringify(adapt({ model, max_tokens: 8192, temperature: 0.7, chat_template_kwargs: { enable_thinking: true },
+        messages: [{ role: 'system', content: $('guide').value + REFINE }, ...recent()] }))
     });
     if (!res.ok) return raw;
     const better = (await res.json()).choices?.[0]?.message?.content?.match(/\[sculpt\]([\s\S]*?)\[\/sculpt\]/i);
@@ -1780,11 +1840,11 @@ async function send(text) {
   try {
     if (!model && !await connect()) throw Object.assign(new Error(), { shown: $('status').textContent });
     const think = $('think').checked;
-    const res = await fetch(base() + '/v1/chat/completions', {
+    const res = await fetch(endpoint('/chat/completions'), {
       method: 'POST', headers: headers(), signal: busy.signal,
-      body: JSON.stringify({ model, stream: true, max_tokens: think ? 8192 : 4096, temperature: 0.8,
+      body: JSON.stringify(adapt({ model, stream: true, max_tokens: think ? 8192 : 4096, temperature: 0.8,
         messages: [{ role: 'system', content: $('guide').value }, ...recent()],
-        chat_template_kwargs: think ? { enable_thinking: true } : { enable_thinking: false } })
+        chat_template_kwargs: { enable_thinking: think } }))
     });
     if (!res.ok) throw Object.assign(new Error(), { status: res.status });
     const reader = res.body.getReader(), decoder = new TextDecoder();
@@ -1858,6 +1918,16 @@ $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isCompo
 $('input').oninput = () => { if (!busy && !demo && ['neutral', 'sleeping', 'listening'].includes(moodName)) setMood('listening', { duration: 4 }); if (moodName === 'listening') moodTimer = 4; };
 $('bConnect').onclick = async () => { if (await connect()) { add('note', 'Connected to ' + model); setMood('happy', { duration: 3 }); } };
 $('bClear').onclick = () => { stopShow(); busy?.abort(); history = []; forgot = false; pictures = []; docs = []; showPending(); $('log').textContent = ''; clearDecorations(); api.clearFace(); setMood('neutral'); };
+$('service').onchange = () => {
+  // an earlier chat must not travel along to another company
+  $('bClear').onclick();
+  service = $('service').value;
+  store.set('service', service, sessionStorage);
+  model = '';
+  showService();
+  connect();
+};
+$('model').onchange = () => { model = ''; };
 add('note', 'Type a message. Drag to rotate, double-click to reset.');
 connect();
 })();
