@@ -96,6 +96,16 @@ A face lasts until your next message. Accessories stay until they are replaced, 
 |:---:|:---:|
 | ![Cat ears](docs/deco-ears.jpg) | ![Top hat](docs/deco-hat.jpg) |
 
+## Demo show
+
+A two-minute scripted performance of what the avatar can do: moods, custom faces, dress-up, painted
+3D scenes, animation and choreography. It needs no model or server. It was written by GitHub
+Copilot, not by the local model, to show what a capable artist can do with the same tags.
+
+Open `quantum-cube.html?demo=1`, or press **D** in the page (on a phone: **Show controls**, then
+**Demo show**). Use `?demo=loop` to repeat it, for example on a display, and add `&embed=1` to hide
+the chat and controls. **D** or **Esc** stops it.
+
 ## Quick start
 
 **Avatar only:** open `quantum-cube.html` in a browser with WebGL2.

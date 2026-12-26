@@ -94,7 +94,7 @@
   <div class="row" id="moodButtons"></div>
   <div class="row" id="gestureButtons"></div>
   <div class="row">
-    <button id="bDemo">Demo tour</button><button id="bAssemble">Re-assemble</button>
+    <button id="bShow">▶ Demo show (D)</button><button id="bDemo">Mood tour</button><button id="bAssemble">Re-assemble</button>
     <button id="bTalk">Talk</button><button id="bBg">Background</button>
   </div>
 </div>
@@ -1326,11 +1326,12 @@ function button(parent, label, fn) {
   b.textContent = label; b.onclick = fn; parent.appendChild(b); return b;
 }
 for (const name of api.listMoods()) {
-  const b = button($('moodButtons'), name, () => { stopDemo(); setMood(name); });
+  const b = button($('moodButtons'), name, () => { stopShow(); stopDemo(); setMood(name); });
   b.dataset.mood = name; b.classList.toggle('on', name === moodName);
 }
 for (const name of api.listGestures()) button($('gestureButtons'), name, () => gesture(name));
 $('bDemo').onclick = () => {
+  stopShow();
   if (demo) { stopDemo(); setMood('neutral'); return; }
   const list = api.listMoods(); let i = 0;
   const step = () => { const m = list[i++ % list.length]; setMood(m); if (['happy', 'excited'].includes(m)) api.speak(2); };
@@ -1351,7 +1352,226 @@ function toggleUi(all) {
   $('toggle').textContent = moods.contains('hidden') ? 'Show controls (H)' : 'Hide controls (H)';
 }
 $('toggle').onclick = () => toggleUi(false);
-window.addEventListener('keydown', e => { if (e.key.toLowerCase() === 'h' && !e.ctrlKey && !e.metaKey && !/INPUT|TEXTAREA/.test(e.target.tagName)) toggleUi(e.shiftKey); });
+window.addEventListener('keydown', e => {
+  if (e.key === 'Escape') return stopShow();
+  if (e.ctrlKey || e.metaKey || e.altKey || /INPUT|TEXTAREA/.test(e.target.tagName)) return;
+  const key = e.key.toLowerCase();
+  if (key === 'h') toggleUi(e.shiftKey);
+  if (key === 'd') running ? stopShow() : startShow();
+});
+
+/* ---------- demo show ---------- */
+// A scripted performance, written the way an artistically gifted model would answer: only tags and blocks, no model needed
+const tag = (kind, lines, option = '') => `[${kind}${option && ' ' + option}]\n${[].concat(lines).join('\n')}\n[/${kind}]`;
+const art = (z1, z2, rows) => [`art ${z1} ${z2}`, ...rows, 'end'];
+const face = (colour, rows) => tag('face', rows, colour);
+
+const HEART_FACE = ['..........', '.##....##.', '####..####', '##########', '##########', '.########.', '..######..', '...####...', '....##....', '..........'];
+const HEART_FACE_SMALL = ['..........', '..........', '..##..##..', '.########.', '.########.', '..######..', '...####...', '....##....', '..........', '..........'];
+const STAR_EYES = ['..........', '.#......#.', '###....###', '.#......#.', '..........', '..........', '.########.', '..#++++#..', '...####...', '..........'];
+const SHADES = ['..........', '..........', '##########', '###.##.###', '.##....##.', '..........', '..........', '...#####..', '..#.......', '..........'];
+const QUESTION = ['...####...', '..##..##..', '..#....#..', '.......#..', '......##..', '.....##...', '....##....', '..........', '....##....', '..........'];
+
+const PARTY_HAT = tag('deco', ['box 1 10 1 8 10 8 pink', 'box 2 11 2 7 11 7 cyan', 'box 2 12 2 7 12 7 pink', 'box 3 13 3 6 13 6 cyan', 'box 4 14 4 5 14 5 pink', 'box 4 15 4 5 15 5 yellow',
+  'dot -3 12 9 yellow', 'dot 12 14 7 cyan', 'dot -2 7 10 green', 'dot 12 8 9 pink', 'dot -4 3 6 purple', 'dot 13 3 8 orange', 'dot 0 14 6 orange', 'dot 10 13 9 green']);
+const CAT = tag('deco', [...art(5, 8, ['.x......x.', 'xkx....xkx', 'xkkx..xkkx']),
+  'line -4 4 9 -1 3 9 white', 'line -4 1 9 -1 2 9 white', 'mirror',
+  'line 10 0 3 12 0 3 brown', 'line 12 0 3 14 4 3 brown', 'line 14 4 3 13 7 3 brown', 'dot 13 8 3 white']);
+const WIZARD = tag('deco', ['box -1 10 -1 10 10 10 purple', 'box 2 11 2 7 12 7 purple', 'box 3 13 3 6 14 6 purple', 'box 4 15 4 6 15 6 purple',
+  'box 2 11 2 7 11 7 blue', 'dot 3 12 7 yellow', 'dot 6 13 6 yellow', 'dot 5 12 7 white', 'dot 6 15 6 yellow']);
+
+function angel(lift) {
+  const lines = [];
+  for (let d = 1; d <= 6; d++) {
+    const top = 6 + Math.round(d * lift), long = 4 - Math.floor(d / 2);
+    lines.push(`box ${-d} ${top - long} 5 ${-d} ${top} 5 white`, `dot ${-d} ${top - long - 1} 5 cyan`);
+  }
+  lines.push('mirror', 'box 2 12 2 7 12 7 yellow', 'cut box 3 12 3 6 12 6');
+  return tag('deco', lines);
+}
+
+const HEART = ['..rrrr...rrrr..', '.rrrrrr.rrrrrr.', 'rrwwrrrrrrrrrrr', 'rrwrrrrrrrrrrrr', 'rrrrrrrrrrrrrrr', '.rrrrrrrrrrrrr.', '..rrrrrrrrrrr..', '...rrrrrrrrr...', '....rrrrrrr....', '.....rrrrr.....', '......rrr......', '.......r.......'];
+const HEART_CORE = ['..rr...rr..', '.rwrr.rrrr.', 'rwrrrrrrrrr', 'rrrrrrrrrrr', '.rrrrrrrrr.', '..rrrrrrr..', '...rrrrr...', '....rrr....', '.....r.....'];
+const heart = big => tag('sculpt', big ? [...art(6, 8, HEART), ...art(9, 9, HEART_CORE)] : [...art(6, 8, HEART_CORE), ...art(9, 9, ['.r.r.', 'rrrrr', '.rrr.', '..r..'])]);
+
+// a painting with depth: sky at the back, then sun, mountains, sea and a palm in front
+const SUNSET = tag('sculpt', [
+  'box 0 11 2 14 13 2 purple', 'box 0 9 2 14 10 2 pink', 'box 0 7 2 14 8 2 orange', 'box 0 4 2 14 6 2 red',
+  'ball 8 6 3 3 yellow', 'cut box 0 0 3 14 4 4', 'box 7 7 4 9 7 4 white', 'dot 2 12 3 white', 'dot 12 13 3 white', 'box 10 11 3 12 11 3 pink',
+  ...art(5, 5, ['...............', '...............', '...............', '...............', '...............', '...............', '...............', '.x.............', 'xxx.........x..', 'xxxx.......xxx.', 'xxxxx.....xxxxx', 'xxxxxx...xxxxxx', '...............', '...............', '...............']),
+  'box 0 0 3 14 3 7 blue', 'line 6 3 8 10 3 8 yellow', 'line 7 2 8 9 2 8 orange', 'dot 8 1 8 yellow', 'line 1 2 8 3 2 8 cyan', 'line 11 1 8 13 1 8 cyan',
+  'box 0 0 8 4 0 10 yellow', 'line 2 1 9 3 7 9 brown', 'line 3 8 9 0 7 10 green', 'line 3 8 9 6 7 10 green', 'line 3 8 9 1 10 9 green', 'line 3 8 9 5 10 9 green', 'line 3 8 9 3 10 10 green', 'dot 2 7 10 orange']);
+
+function butterfly(flap) {
+  const wing = ['xx.....', 'xoox...', 'xoyoox.', 'xowyyox', 'xooyyox', '.xooooo', '..xxxox', '.xpppox', 'xpwppox', 'xpcpx..', '.xxx...'];
+  const lines = ['line 7 2 7 7 10 7 brown', 'box 7 10 7 7 11 8 brown', 'dot 6 11 8 white', 'dot 8 11 8 white', 'line 6 12 7 5 13 7 coal', 'line 8 12 7 9 13 7 coal', 'dot 5 14 7 yellow', 'dot 9 14 7 yellow'];
+  wing.forEach((row, r) => [...row].forEach((ch, i) => {
+    if (!LETTERS[ch]) return;
+    const d = 7 - i, z = 7 + Math.round(d * flap);
+    lines.push(`dot ${7 - d} ${12 - r} ${z} ${LETTERS[ch]}`, `dot ${7 + d} ${12 - r} ${z} ${LETTERS[ch]}`);
+  }));
+  return tag('sculpt', lines);
+}
+
+function fish(beat) {
+  const lines = [], swing = [-1, 0, 1, 0][beat % 4];
+  for (let x = 4; x <= 13; x++) for (let y = 3; y <= 11; y++) {
+    const d = ((x - 8.6) / 4.9) ** 2 + ((y - 7) / 3.9) ** 2;
+    if (d > 1) continue;
+    const t = Math.round(2.2 * (1 - d));
+    lines.push(`box ${x} ${y} ${7 - t} ${x} ${y} ${7 + t} ${x === 7 || x === 10 ? 'white' : y < 5 ? 'yellow' : 'orange'}`);
+  }
+  for (let x = 1; x <= 3; x++) {
+    const z = 7 + Math.round((4 - x) * 0.8 * swing), h = 5 - x;
+    lines.push(`box ${x} ${7 - h} ${z} ${x} ${7 + h} ${z} ${x === 1 ? 'red' : 'orange'}`);
+  }
+  lines.push('cut box 1 7 0 1 7 14', 'line 7 11 7 9 12 7 red', 'line 8 2 9 7 1 10 red', 'box 11 8 9 12 9 9 white', 'dot 12 8 10 coal', 'dot 13 6 8 pink');
+  for (const [x, y] of [[14, 8], [13, 11], [14, 2]]) lines.push(`dot ${x} ${(y + beat) % 15} 8 cyan`);
+  return tag('sculpt', lines);
+}
+
+function rocket(beat) {
+  return tag('sculpt', ['box 6 4 6 8 10 8 white', 'box 6 11 6 8 11 8 red', 'box 7 12 7 7 13 7 red', 'box 6 5 9 8 5 9 red',
+    'box 7 8 9 7 8 9 cyan', 'dot 6 8 9 yellow', 'dot 8 8 9 yellow', 'dot 7 9 9 yellow', 'dot 7 7 9 yellow',
+    'box 5 3 7 5 6 7 red', 'box 4 2 7 4 4 7 red', 'mirror', 'box 7 3 5 7 6 5 red',
+    ...(beat % 2 ? ['box 6 3 6 8 3 8 yellow', 'box 7 1 7 7 2 7 orange', 'dot 6 1 8 orange', 'dot 8 2 6 red', 'dot 7 0 7 red']
+      : ['box 6 2 6 8 3 8 orange', 'box 7 0 7 7 1 7 yellow', 'dot 8 1 8 red', 'dot 6 0 6 orange'])]);
+}
+
+function tree(beat) {
+  const lines = ['box 6 0 6 8 2 8 brown'], radius = [6, 5, 4, 5, 4, 3, 3.5, 2.5, 1.5, 0.6], lamps = ['red', 'yellow', 'cyan', 'pink', 'white'];
+  radius.forEach((r, i) => {
+    const y = i + 2;
+    for (let x = 0; x <= 14; x++) for (let z = 0; z <= 14; z++) if (Math.hypot(x - 7, z - 7) <= r) lines.push(`dot ${x} ${y} ${z} green`);
+    for (let n = 0; n < Math.round(r); n++) {
+      const a = n * 6.283 / Math.round(r) + i * 1.3;
+      lines.push(`dot ${Math.round(7 + Math.cos(a) * r)} ${y} ${Math.round(7 + Math.sin(a) * r)} ${lamps[(n + i + beat) % lamps.length]}`);
+    }
+  });
+  lines.push('box 7 12 7 7 14 7 yellow', 'box 6 13 7 8 13 7 yellow');
+  for (let n = 0; n < 14; n++) lines.push(`dot ${n * 11 % 15} ${14 - (n * 7 + beat) % 15} ${n * 5 % 15} white`);
+  return tag('sculpt', lines);
+}
+
+function fireworks(beat) {
+  const lines = [], burst = (cx, cy, age, colour, tail) => {
+    if (age < 0 || age > 3) { if (age < 0) lines.push(`line ${cx} ${Math.max(0, cy + age * 3)} 7 ${cx} ${Math.max(0, cy + age * 3 - 2)} 7 ${tail}`); return; }
+    const r = [1, 2.6, 3.8, 4.6][age];
+    for (let x = -1; x <= 1; x++) for (let y = -1; y <= 1; y++) for (let z = -1; z <= 1; z++) {
+      const l = Math.hypot(x, y, z);
+      if (!l) continue;
+      const at = f => `dot ${Math.round(cx + x / l * r * f)} ${Math.round(cy + y / l * r * f - age * age * 0.2)} ${Math.round(7 + z / l * r * f)}`;
+      lines.push(`${at(1)} ${colour}`);
+      if (age === 1 || age === 2) lines.push(`${at(0.6)} ${tail}`);
+    }
+  };
+  const b = beat % 7;
+  burst(5, 9, b - 1, 'pink', 'white'); burst(10, 8, b - 3, 'cyan', 'blue'); burst(7, 6, b - 5, 'yellow', 'orange');
+  return lines.length ? tag('sculpt', lines) : '';
+}
+
+// each act: what "you" say, then the reply in parts. A part is [text, seconds to hold, animation frame, seconds per frame]
+const SHOW = [
+  { you: 'Wake up, Qube!', parts: [
+    ['[sleeping] zzz… ', 2.5], ['[surprised] Oh! Someone is here! [bounce] ', 1.8], ['[happy] Hi! Let me show you what I can do. [wink]', 2.2]] },
+  { you: 'What do you feel?', parts: [
+    ['[love] Love… ', 2], ['[sad:0.8] sadness… ', 2.2], ['[angry:1] ANGER! [shake] ', 2.2], ['[overwhelmed] too much at once!! ', 2.6], ['[happy:0.7] …and calm again.', 1.6]] },
+  { you: 'Can you pull faces?', parts: [
+    ['[excited:0.6] Heartbeat: ' + face('pink', HEART_FACE), 3, i => face('pink', i % 2 ? HEART_FACE : HEART_FACE_SMALL), 0.45],
+    [' Starstruck: ' + face('yellow', STAR_EYES), 2.2], [' [neutral]Too cool: ' + face('cyan', SHADES), 2.2], [' Puzzled: ' + face('purple', QUESTION), 2]] },
+  { you: 'Play dress-up!', parts: [
+    ['[excited:0.5] Party time! ' + PARTY_HAT + '[face][/face] [bounce]', 3.5], [' [happy] Meow. ' + CAT + tag('move', ['step 0.5 roll=12', 'step 0.8 roll=-12', 'step 0.5 roll=0']), 3.5],
+    [' [nerd] A little magic… ' + WIZARD, 3.5],
+    [' [love:0.6] …or a little angel. ' + angel(0.6) + tag('move', ['step 1 y=3', 'step 1 y=-1', 'step 1 y=3', 'step 1 y=0']), 5, i => angel([0.6, 0.1, -0.5, 0.1][i % 4]), 0.35]] },
+  { you: 'Show me something from the heart.', parts: [
+    ['[deco][/deco][love] All of it, for you. ' + heart(true), 4.5, i => heart(i % 2 === 0), 0.55]] },
+  { you: 'Paint me a sunset.', bg: 'dark', parts: [
+    ['[happy:0.3] Palette out… ' + SUNSET, 2.5], [' Look, it has depth.' + tag('move', ['step 2 turn=40', 'step 3 turn=-40', 'step 1.5 turn=0']), 6.5]] },
+  { you: 'Something that flutters?', parts: [
+    ['[happy:0.5] ' + butterfly(0) + tag('move', ['step 1.5 x=-5 y=3 turn=30', 'step 2 x=5 y=-1 turn=-30', 'step 1.5 x=0 y=2 turn=20', 'step 1 y=0 turn=0']), 6.5, i => butterfly([0, 0.35, 0.75, 0.35][i % 4]), 0.3]] },
+  { you: 'Can you swim?', bg: 'dark', parts: [
+    ['[happy:0.4] Blub! ' + fish(0) + tag('move', ['step 1.8 x=-6 y=2 turn=20', 'step 2.4 x=6 y=-2 turn=-25', 'step 2 x=0 y=0 turn=0']), 6.5, fish, 0.32]] },
+  { you: 'To the moon!', bg: 'dark', parts: [
+    ['[excited:0.6] Engines on… ' + rocket(0), 2, rocket, 0.18],
+    [' 3, 2, 1, LIFT OFF!' + tag('move', ['step 0.2 x=-1', 'step 0.2 x=1', 'repeat 3', 'step 1.3 x=0 y=10 size=0.8', 'step 0.1 y=-10 turn=0', 'step 1.6 y=0 turn=360 size=1']), 5, rocket, 0.18]] },
+  { you: 'It is still Christmas, right?', bg: 'dark', parts: [
+    ['[happy:0.4] It is! ' + tree(0) + tag('move', ['step 7 turn=360']), 7.5, tree, 0.5]] },
+  { you: 'Finale!', bg: 'dark', parts: [
+    ['[excited:0.5] Look up! ' + fireworks(0), 7, fireworks, 0.5]] },
+  { you: 'That was amazing. Bye!', parts: [
+    ['[love] Thank you for watching! ' + face('pink', HEART_FACE) + tag('move', ['step 0.3 roll=15', 'step 0.3 roll=-15', 'repeat 3', 'step 0.3 roll=0']), 4]] }
+];
+
+let running = 0, showCount = 0, showUndo = null;
+const pause = s => new Promise(resolve => setTimeout(resolve, s * 1000));
+function resetBody() {
+  readReply('', true);
+  clearSculpture(); clearDecorations(); stopMoving(); api.clearFace(); api.setTalking(false); setMood('neutral');
+}
+function stopShow() {
+  if (!running) return;
+  running = 0;
+  resetBody(); showUndo();
+}
+async function startShow(loop = false) {
+  if (running || $('send').textContent === 'Stop') return;
+  const id = running = ++showCount, live = () => running === id;
+  stopDemo(); resetBody();
+  if (!$('moods').classList.contains('hidden')) toggleUi(false);
+  const before = { orbit, background }, bubbles = [];
+  showUndo = () => { orbit = before.orbit; api.setBackground(before.background); bubbles.forEach(b => b.remove()); $('bShow').classList.remove('on'); };
+  $('bShow').classList.add('on');
+  const say = (cls, text = '') => {
+    const d = document.createElement('div');
+    d.className = 'msg ' + cls; d.textContent = text;
+    bubbles.push(d); $('log').appendChild(d); $('log').scrollTop = $('log').scrollHeight;
+    return d;
+  };
+  say('note', 'Demo show: scripted, no model involved. Press D or Esc to stop.');
+  while (!assembled && live()) await pause(0.2);
+  do {
+    for (const act of SHOW) {
+      if (!live()) return;
+      clearSculpture(); clearDecorations(); stopMoving(); api.clearFace();
+      $('settings').open = false;
+      orbit = [0.28, 0.08];
+      api.setBackground(act.bg || (before.background === 'transparent' ? 'transparent' : 'sky'));
+      say('user', act.you);
+      await pause(0.6);
+      let bubble = null, said = '';
+      for (const [text, hold, frames, every] of act.parts) {
+        if (!live()) return;
+        const blocks = [...text.matchAll(/\[(sculpt|move|deco|face)\b[\s\S]*?\[\/\1\]/g)].map(m => [m.index, m.index + m[0].length]);
+        let clean = '';
+        // typed out like a streaming reply; blocks go by line, in about a second
+        for (let at = 0; at < text.length && live();) {
+          const block = blocks.find(([from, to]) => at >= from && at < to);
+          let next = at + 2;
+          if (block) for (let n = Math.ceil(text.slice(...block).split('\n').length / 24); n > 0; n--) next = text.indexOf('\n', next) + 1 || text.length;
+          at = block ? Math.min(next, block[1]) : next;
+          clean = readReply(text.slice(0, at), at >= text.length);
+          api.setTalking(!block);
+          if (said || clean) { bubble ||= say('bot'); bubble.textContent = said + clean; $('log').scrollTop = $('log').scrollHeight; }
+          await pause(0.045);
+        }
+        if (!live()) return;
+        api.setTalking(false);
+        said += clean;
+        const end = performance.now() + hold * 1000;
+        for (let i = 1; live() && performance.now() < end; i++) {
+          await pause(frames ? every : Math.max(0, end - performance.now()) / 1000);
+          if (frames && live() && performance.now() < end) readReply(frames(i), true);
+        }
+      }
+    }
+    if (live() && loop) { resetBody(); bubbles.splice(1).forEach(b => b.remove()); await pause(2); }
+  } while (loop && live());
+  if (!live()) return;
+  running = 0;
+  resetBody(); api.setBackground(before.background); orbit = before.orbit; $('bShow').classList.remove('on');
+}
+$('bShow').onclick = () => running ? stopShow() : startShow();
+if (params.has('demo')) startShow(params.get('demo') === 'loop');
 
 /* ---------- chatbot prototype (OpenAI-compatible backend) ---------- */
 if (embed) return;
@@ -1534,6 +1754,7 @@ async function refineSculpture(raw) {
 
 async function send(text) {
   if (busy) return;
+  stopShow();
   stopDemo();
   busy = new AbortController();
   $('send').textContent = 'Stop';
@@ -1634,7 +1855,7 @@ $('form').onsubmit = e => {
 $('input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) $('form').requestSubmit(); } };
 $('input').oninput = () => { if (!busy && !demo && ['neutral', 'sleeping', 'listening'].includes(moodName)) setMood('listening', { duration: 4 }); if (moodName === 'listening') moodTimer = 4; };
 $('bConnect').onclick = async () => { if (await connect()) { add('note', 'Connected to ' + model); setMood('happy', { duration: 3 }); } };
-$('bClear').onclick = () => { busy?.abort(); history = []; forgot = false; pictures = []; docs = []; showPending(); $('log').textContent = ''; clearDecorations(); api.clearFace(); setMood('neutral'); };
+$('bClear').onclick = () => { stopShow(); busy?.abort(); history = []; forgot = false; pictures = []; docs = []; showPending(); $('log').textContent = ''; clearDecorations(); api.clearFace(); setMood('neutral'); };
 add('note', 'Type a message. Drag to rotate, double-click to reset.');
 connect();
 })();
